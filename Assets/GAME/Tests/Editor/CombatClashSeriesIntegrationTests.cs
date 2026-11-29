@@ -736,6 +736,8 @@ namespace Game.Tests.Combat
             CombatDirector director = _owner.AddComponent<CombatDirector>();
             int roundAttackCues = 0;
             int finalSkillCues = 0;
+            List<int> stages = new List<int>();
+            director.ClashComparisonStageChanged += (_, stage) => stages.Add(stage);
             director.FinalPresentationCueRaised += cue =>
             {
                 if (cue.Kind == CombatFinalPresentationCueKind.AttackAction)
@@ -746,7 +748,12 @@ namespace Game.Tests.Combat
             Assert.That(director.BindFinalExchange(f.Flow, f.Session), Is.True);
             f.Flow.AdvanceUntilBlocked();
             f.Flow.AdvanceUntilBlocked();
-            Assert.That(roundAttackCues, Is.EqualTo(1));
+            Assert.That(roundAttackCues, Is.Zero);
+            Assert.That(stages, Is.EqualTo(new[] { 0 }));
+            Assert.That(f.Enemy.HP, Is.EqualTo(10));
+
+            yield return new WaitForSecondsRealtime(.4f);
+            Assert.That(roundAttackCues, Is.Zero, "The reveal and comparison hold precede all attack cues.");
             Assert.That(f.Enemy.HP, Is.EqualTo(10));
 
             float deadline = Time.realtimeSinceStartup + 3f;
@@ -755,10 +762,63 @@ namespace Game.Tests.Combat
 
             Assert.That(f.State.Phase, Is.EqualTo(Phase.ChainDecision));
             Assert.That(roundAttackCues, Is.EqualTo(1));
+            Assert.That(stages, Is.EqualTo(new[] { 0, 1, 2 }));
             Assert.That(finalSkillCues, Is.EqualTo(1));
             Assert.That(f.Enemy.HP, Is.EqualTo(9));
             director.UnbindFinalExchange();
             Assert.That(Time.timeScale, Is.EqualTo(1f));
+        }
+
+        [Test]
+        public void SingleClash_WaitsForPresentationBeforeApplyingDamage()
+        {
+            Fixture f = CreateFixture(3, 2);
+            CombatClashRoundPresentationRequest comparison = null;
+            f.Flow.ClashRoundPresentationRequested += value => comparison = value;
+            f.DeclareAndApproach();
+            Assert.That(comparison, Is.Not.Null);
+            Assert.That(comparison.IsSingleClash, Is.True);
+            Assert.That(f.State.Phase, Is.EqualTo(Phase.ApplyOutcome));
+            Assert.That(f.Enemy.HP, Is.EqualTo(10));
+            f.Flow.AdvanceUntilBlocked();
+            Assert.That(f.Enemy.HP, Is.EqualTo(10));
+            Assert.That(comparison.TryComplete(), Is.True);
+            Assert.That(comparison.TryComplete(), Is.False);
+            Assert.That(f.Enemy.HP, Is.EqualTo(9));
+        }
+
+        [UnityTest]
+        public IEnumerator SingleClash_DisablingDirectorCompletesPendingPresentation()
+        {
+            yield return new EnterPlayMode();
+            yield return RunSingleClashDirectorDetachScenario(false);
+            yield return new ExitPlayMode();
+        }
+
+        [UnityTest]
+        public IEnumerator SingleClash_UnbindingDirectorCompletesPendingPresentation()
+        {
+            yield return new EnterPlayMode();
+            yield return RunSingleClashDirectorDetachScenario(true);
+            yield return new ExitPlayMode();
+        }
+
+        private IEnumerator RunSingleClashDirectorDetachScenario(bool unbind)
+        {
+            Fixture f = CreateFixture(3, 2);
+            CombatClashRoundPresentationRequest request = null;
+            f.Flow.ClashRoundPresentationRequested += value => request = value;
+            f.DeclareAndApproach();
+            Assert.That(request, Is.Not.Null);
+            CombatDirector director = _owner.AddComponent<CombatDirector>();
+            Assert.That(director.BindFinalExchange(f.Flow, f.Session), Is.True);
+            Assert.That(f.Flow.PendingClashRoundPresentationRequest, Is.Not.Null);
+            Assert.That(f.Enemy.HP, Is.EqualTo(10));
+            if (unbind) director.UnbindFinalExchange();
+            else director.enabled = false;
+            yield return null;
+            Assert.That(f.Flow.PendingClashRoundPresentationRequest, Is.Null);
+            Assert.That(f.Enemy.HP, Is.EqualTo(9));
         }
 
         [UnityTest]

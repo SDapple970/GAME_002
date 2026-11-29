@@ -41,7 +41,9 @@ namespace Game.Tests.Reward
             Assert.That(binder, Does.Not.Contain("InventoryService"));
             Assert.That(panel, Does.Contain("AddGrantResultRows"));
             Assert.That(panel, Does.Not.Contain("CurrencyWallet"));
-            Assert.That(panel, Does.Not.Contain("InventoryService"));
+            Assert.That(panel, Does.Contain("ItemCatalog?.TryGet"));
+            Assert.That(panel, Does.Not.Contain("TryAddItem("));
+            Assert.That(panel, Does.Not.Contain("TryRemoveItem("));
             Assert.That(toast, Does.Not.Contain("RewardService"));
         }
 

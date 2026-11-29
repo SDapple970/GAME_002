@@ -13,6 +13,7 @@ using Game.Core;
 using Game.DemoMission.Data;
 using Game.DemoMission.Runtime;
 using Game.NonCombat.Inventory;
+using Game.NonCombat.Progress;
 using Game.NonCombat.Save;
 using Game.Reward;
 using Game.UI;
@@ -821,6 +822,47 @@ namespace Game.Tests.Combat
 
             Assert.That(count, Is.EqualTo(1));
             Assert.That(panel.IsOpen, Is.False);
+        }
+
+        [Test]
+        public void PanelShowsActualPerRecipientExperienceAndLevelChanges()
+        {
+            RewardUIPanel panel = CreatePanel(out _, out _);
+            var applied = new[]
+            {
+                new ExperienceApplyResult("ally.a", 10, 10, 1, 2, 0, 0, 1, ExperienceApplyStatus.Settled),
+                new ExperienceApplyResult("ally.b", 10, 0, 3, 3, 0, 0, 0, ExperienceApplyStatus.Pending)
+            };
+            var grant = new RewardGrantResult(RewardSourceType.Combat, "test", 0, 10, 0, 0,
+                null, 0, null, 0, false, true, false, hasExplicitExperienceRecipients: true,
+                experienceResults: applied);
+
+            panel.Show(CreateResult(CombatEndReason.Victory), grant);
+
+            var rows = GetField<Transform>(panel, "rewardRowRoot").GetComponentsInChildren<TMP_Text>();
+            Assert.That(Array.ConvertAll(rows, row => row.text), Is.EqualTo(new[] { "ALLY 1  EXP 10", "ALLY 1  LV 1 → 2" }));
+        }
+
+        [Test]
+        public void PanelDeviceSummary_ShowsOnlyAppliedRewardsAndClearsOnNextResult()
+        {
+            RewardUIPanel panel = CreatePanel(out _, out _);
+            var summary = GetField<List<TMP_Text>>(panel, "_deviceSummaryRows");
+            for (int i = 0; i < 3; i++) summary.Add(CreateComponent<TextMeshProUGUI>($"summary{i}"));
+            var applied = new[]
+            {
+                new ExperienceApplyResult("char.private", 150, 150, 1, 2, 0, 0, 1, ExperienceApplyStatus.Settled),
+                new ExperienceApplyResult("char.pending", 150, 0, 4, 4, 0, 0, 0, ExperienceApplyStatus.Pending)
+            };
+            var grant = new RewardGrantResult(RewardSourceType.Combat, "test", 50, 150, 50, 150,
+                null, 0, null, 0, false, false, false, hasExplicitExperienceRecipients: true,
+                experienceResults: applied);
+
+            panel.Show(CreateResult(CombatEndReason.Victory), grant);
+            Assert.That(summary.ConvertAll(row => row.text), Is.EqualTo(new[] { "GOLD +50", "EXP +150", "LV 1 → 2" }));
+
+            panel.Show(CreateResult(CombatEndReason.Victory), RewardGrantResult.Empty);
+            Assert.That(summary.ConvertAll(row => row.text), Is.EqualTo(new[] { "NO REWARDS", "", "" }));
         }
 
         [Test]

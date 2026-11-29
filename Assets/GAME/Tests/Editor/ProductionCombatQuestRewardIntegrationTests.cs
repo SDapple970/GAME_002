@@ -99,8 +99,8 @@ namespace Game.Tests.Integration
             RewardUIPanel panel = Object.FindFirstObjectByType<RewardUIPanel>(FindObjectsInactive.Include);
             Assert.That(panel.IsOpen, Is.True);
             Assert.That(GameStateMachine.Instance.Current, Is.EqualTo(GameState.Reward));
-            Assert.That(panel.GetComponentsInChildren<TMP_Text>(true).Select(text => text.text), Does.Contain("Gold 50"));
-            Assert.That(panel.GetComponentsInChildren<TMP_Text>(true).Select(text => text.text), Does.Contain("EXP 150"));
+            Assert.That(panel.GetComponentsInChildren<TMP_Text>(true).Select(text => text.text), Does.Contain("GOLD +50"));
+            Assert.That(panel.GetComponentsInChildren<TMP_Text>(true).Select(text => text.text), Does.Contain("EXP +150"));
             typeof(CombatEntryPoint).GetMethod("RaiseCombatEnded", BindingFlags.Instance | BindingFlags.NonPublic)
                 .Invoke(entry, new object[] { completed });
             Assert.That(wallet.Gold, Is.EqualTo(goldBefore + 50));

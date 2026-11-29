@@ -91,7 +91,56 @@ namespace Game.Tests.UI
             CombatReferenceGameViewEvidence.Configure();
             yield return new EnterPlayMode();
             yield return RunScenario();
+            yield return RunStandoffInterruptionScenario();
             yield return new ExitPlayMode();
+        }
+
+        private static IEnumerator RunStandoffInterruptionScenario()
+        {
+            GameObject canvas = new("StandoffInterruptionCanvas", typeof(RectTransform), typeof(Canvas));
+            GameObject driverObject = new("StandoffInterruptionDriver");
+            try
+            {
+                FinalCombatUIBinder source = AssetDatabase.LoadAssetAtPath<GameObject>(ProductionCombatUILayoutSetup.PrefabPath)
+                    .GetComponentInChildren<FinalCombatUIBinder>(true);
+                FinalCombatUIBinder binder = Object.Instantiate(source, canvas.transform);
+                binder.gameObject.SetActive(true);
+                DummyCombatant ally = new(1, Side.Allies, 20, KeywordMask.None, 3);
+                DummyCombatant enemy = new(10, Side.Enemies, 20, KeywordMask.None, 3);
+                CombatSession session = new(StartReason.PlayerFirstHit, Side.Allies, new InspirationPool(10),
+                    new Game.Combat.Environment.CombatEnvironment(), CombatFlowMode.StandoffClashChain,
+                    new CombatRuntimeConfig(10, 10, 3, 0));
+                session.Allies.Add(ally);
+                session.Enemies.Add(enemy);
+                CombatStateMachine machine = new(session);
+                CombatFlowOrchestrator driver = driverObject.AddComponent<CombatFlowOrchestrator>();
+                Assert.That(driver.BindFinalExchange(session, machine, new ZeroRandom(),
+                    new AuthoredCombatClashSideInputProvider(session)), Is.True);
+                binder.Bind(session, machine, driver);
+                yield return new WaitForSecondsRealtime(1.7f);
+
+                // Exercise the session's actual exchange counter without replaying an attack in this UI fixture.
+                Assert.That(typeof(CombatSession).GetMethod("TryBeginNextCardExchange", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(session, new object[] { 1 }), Is.EqualTo(true));
+                typeof(FinalCombatUIBinder).GetMethod("ApplyPhase").Invoke(binder, new object[] { Phase.Standoff });
+                typeof(FinalCombatUIBinder).GetMethod("PresentStandoff", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(binder, null);
+                Text banner = binder.transform.Find("StandoffPresentation/Title").GetComponent<Text>();
+                Assert.That(banner.text, Does.Contain("#2"));
+                Assert.That(binder.transform.Find("ExchangeMedallion/ExchangeNumber").GetComponent<Text>().text, Is.EqualTo("2"));
+                Assert.That(driver.PendingDecisionRequest, Is.Null);
+                binder.enabled = false;
+                Assert.That(driver.PendingDecisionRequest, Is.Not.Null, "Disabling the presenter must release the flow.");
+                binder.enabled = true;
+                binder.Bind(session, machine, driver);
+                Assert.That(binder.GetComponentsInChildren<CombatUITransientPresentation>().Any(
+                    effect => effect.name == "StandoffPresentation"), Is.False, "Rebinding must not replay the same exchange.");
+            }
+            finally
+            {
+                Object.Destroy(canvas);
+                Object.Destroy(driverObject);
+            }
         }
 
         private static IEnumerator RunScenario()
@@ -169,11 +218,55 @@ namespace Game.Tests.UI
                 Assert.That(driver.BindFinalExchange(session, machine, new ZeroRandom(), new AuthoredCombatClashSideInputProvider(session)), Is.True);
                 Assert.That(director.BindFinalExchange(driver, session), Is.True);
                 binder.Bind(session, machine, driver);
-                Assert.That(binder.GetComponentsInChildren<CombatUITransientPresentation>().Count(
-                    effect => effect.name == "StandoffPresentation"), Is.EqualTo(1));
+                CombatUITransientPresentation standoff = binder.GetComponentsInChildren<CombatUITransientPresentation>()
+                    .First(effect => effect.name == "StandoffPresentation");
+                CanvasGroup panelGroup = binder.GetComponent<CanvasGroup>();
+                Assert.That(panelGroup.alpha, Is.Zero);
+                Assert.That(panelGroup.blocksRaycasts, Is.False);
+                Assert.That(standoff.GetComponent<CanvasGroup>().ignoreParentGroups, Is.True);
+                Assert.That(driver.PendingDecisionRequest, Is.Null);
+                float pressureBefore = session.StandoffState.CurrentPressure;
+                driver.Tick(5f, 5f);
+                Assert.That(session.StandoffState.CurrentPressure, Is.EqualTo(pressureBefore));
+                Assert.That(driver.YieldStandoffAttackAuthority(Side.Allies, session.ExchangeState.Version), Is.False);
                 RaiseCue(director, CombatFinalPresentationCueKind.Standoff, ally, null);
                 Assert.That(binder.GetComponentsInChildren<CombatUITransientPresentation>().Count(
-                    effect => effect.name == "StandoffPresentation"), Is.EqualTo(1), "One banner per Standoff version.");
+                    effect => effect.name == "StandoffPresentation"), Is.EqualTo(1));
+                yield return new WaitForSecondsRealtime(.3f);
+                yield return CombatReferenceGameViewEvidence.Capture("Standoff_2D5B");
+                yield return new WaitForSecondsRealtime(1.5f);
+                Assert.That(panelGroup.alpha, Is.EqualTo(1f));
+                Assert.That(panelGroup.blocksRaycasts, Is.True);
+                Assert.That(driver.PendingDecisionRequest, Is.Not.Null);
+                Assert.That(binder.transform.Find("ExchangeMedallion/ExchangeNumber").GetComponent<Text>().text, Is.EqualTo("1"));
+                yield return CombatReferenceGameViewEvidence.Capture("StandoffRestored_2D5B");
+                typeof(FinalCombatUIBinder).GetMethod("ShowClashComparison", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(binder, new object[] { enemy, ally, 4, 7, CombatClashOutcome.ResponderWin, false });
+                Text[] comparison = binder.transform.Find("ClashComparison").GetComponentsInChildren<Text>();
+                Assert.That(comparison[2].text, Is.EqualTo("7"));
+                Assert.That(comparison[3].text, Is.EqualTo("4"));
+                Assert.That(comparison[5].text, Is.Empty);
+                Assert.That(comparison[2].rectTransform.localScale.x, Is.EqualTo(1f));
+                Assert.That(comparison[3].rectTransform.localScale.x, Is.EqualTo(1f));
+                yield return new WaitForSecondsRealtime(.25f);
+                yield return CombatReferenceGameViewEvidence.Capture("ClashNeutral_2D4");
+                MethodInfo reveal = typeof(FinalCombatUIBinder).GetMethod("RevealClashComparison", BindingFlags.Instance | BindingFlags.NonPublic);
+                reveal.Invoke(binder, new object[] { enemy, CombatClashOutcome.ResponderWin });
+                Assert.That(comparison[5].text, Is.EqualTo("승리"));
+                Assert.That(comparison[2].rectTransform.localScale.x, Is.EqualTo(1.25f));
+                Assert.That(comparison[3].rectTransform.localScale.x, Is.EqualTo(.8f));
+                yield return CombatReferenceGameViewEvidence.Capture("ClashVictory_2D4");
+                reveal.Invoke(binder, new object[] { enemy, CombatClashOutcome.AttackerWin });
+                Assert.That(comparison[5].text, Is.EqualTo("패배"));
+                Assert.That(comparison[3].rectTransform.localScale.x, Is.EqualTo(1.25f));
+                reveal.Invoke(binder, new object[] { enemy, CombatClashOutcome.Tie });
+                Assert.That(comparison[5].text, Is.EqualTo("동률"));
+                Assert.That(comparison[2].rectTransform.localScale.x, Is.EqualTo(1.1f));
+                Assert.That(comparison[3].rectTransform.localScale.x, Is.EqualTo(1.1f));
+                typeof(FinalCombatUIBinder).GetMethod("ClearClashComparison", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(binder, null);
+                RaiseCue(director, CombatFinalPresentationCueKind.Standoff, ally, null);
+                Assert.That(binder.GetComponentsInChildren<CombatUITransientPresentation>().Count(
+                    effect => effect.name == "StandoffPresentation"), Is.Zero, "One banner per exchange.");
                 RaiseCue(director, CombatFinalPresentationCueKind.AttackAction, ally, enemy);
                 RaiseCue(director, CombatFinalPresentationCueKind.HitReaction, ally, enemy);
                 Assert.That(Get<Text>(binder, "playerHpText").transform.parent.Find("CombatStatusFlash"), Is.Not.Null);
@@ -184,12 +277,7 @@ namespace Game.Tests.UI
                 Assert.That(binder.GetComponentsInChildren<CombatUITransientPresentation>().Length, Is.EqualTo(effects));
                 Assert.That(ally.HP, Is.EqualTo(20));
                 Assert.That(enemy.HP, Is.EqualTo(20));
-                yield return new WaitForSecondsRealtime(0.12f);
-                CapturePresentation(camera, "StandoffAndCues");
-                yield return new WaitForSecondsRealtime(.43f);
                 yield return CombatReferenceGameViewEvidence.Capture("Intro");
-                Assert.That(binder.transform.Find("StandoffPresentation").GetComponent<CanvasGroup>().blocksRaycasts, Is.False);
-                yield return new WaitForSecondsRealtime(2.5f);
                 Click(Buttons(Get<GameObject>(binder, "actorListRoot")).Single(b => Label(b) == "플레이어"));
                 yield return null;
                 GameObject cards = Get<GameObject>(binder, "skillListRoot");
@@ -202,40 +290,60 @@ namespace Game.Tests.UI
                 Assert.That(Get<GameObject>(binder, "actorListRoot").activeSelf, Is.True);
                 Click(Get<Button>(binder, "skillMenuButton"));
                 Assert.That(Get<GameObject>(binder, "actorListRoot").activeSelf, Is.False);
+                Button menu = Get<Button>(binder, "skillMenuButton");
+                CombatHoverPresentation menuHover = menu.GetComponent<CombatHoverPresentation>();
+                menuHover.OnPointerEnter(null);
+                yield return new WaitForSecondsRealtime(.2f);
+                Assert.That(menu.transform.Find("MenuHoverVisual").localScale.x, Is.EqualTo(1.08f).Within(.01f));
+                menuHover.OnPointerExit(null);
+                yield return new WaitForSecondsRealtime(.2f);
+                Assert.That(menu.transform.Find("MenuHoverVisual").localScale.x, Is.EqualTo(1f).Within(.01f));
                 Button[] cardButtons = Buttons(cards);
                 int authoredIndex = System.Array.FindIndex(binder.ViewState.HandCards.ToArray(), card => card.Skill.Id.Value == 900);
-                Assert.That(cardButtons[authoredIndex].transform.Find("FilmFace").GetComponent<Image>().sprite, Is.EqualTo(authoredRow));
+                Assert.That(cardButtons[authoredIndex].transform.Find("SelectionVisual/HoverVisual/FilmFace").GetComponent<Image>().sprite, Is.EqualTo(authoredRow));
                 Assert.That(cardButtons.Where((button, index) => index != authoredIndex)
-                    .All(button => button.transform.Find("FilmFace").GetComponent<Image>().sprite == null), Is.True);
+                    .All(button => button.transform.Find("SelectionVisual/HoverVisual/FilmFace").GetComponent<Image>().sprite == null), Is.True);
                 artFields.Update();
                 artFields.FindProperty("skillArtwork").arraySize = 0;
                 artFields.ApplyModifiedPropertiesWithoutUndo();
                 typeof(FinalCombatUIBinder).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(binder, null);
                 cardButtons = Buttons(cards);
                 Button unavailable = cardButtons.Single(button => !button.interactable);
-                Assert.That(unavailable.transform.Find("FilmFace/CostPlate/CardState").GetComponent<Text>().text,
+                Assert.That(unavailable.transform.Find("SelectionVisual/HoverVisual/FilmFace/CostPlate/CardState").GetComponent<Text>().text,
                     Is.EqualTo("MP 부족"));
                 int selectionIndex = System.Array.FindIndex(cardButtons, button => button.interactable);
                 var card = binder.ViewState.HandCards[selectionIndex];
                 long selectedCard = card.RuntimeId;
                 Button firstCard = cardButtons[selectionIndex];
+                RectTransform hoverVisual = (RectTransform)firstCard.transform.Find("SelectionVisual/HoverVisual");
+                CombatHoverPresentation hover = firstCard.GetComponent<CombatHoverPresentation>();
+                Vector2 originalInputPosition = ((RectTransform)firstCard.transform).anchoredPosition;
+                hover.OnPointerEnter(null);
+                yield return new WaitForSecondsRealtime(.2f);
+                Assert.That(hoverVisual.localScale.x, Is.EqualTo(1.10f).Within(.01f));
+                Assert.That(hoverVisual.anchoredPosition.y, Is.EqualTo(15f).Within(.2f));
+                Assert.That(((RectTransform)firstCard.transform).anchoredPosition, Is.EqualTo(originalInputPosition));
+                Assert.That(binder.ViewState.SelectedCardRuntimeId, Is.Null);
+                hover.OnPointerExit(null);
+                yield return new WaitForSecondsRealtime(.2f);
+                Assert.That(hoverVisual.localScale.x, Is.EqualTo(1f).Within(.01f));
                 yield return RenderAndCheck(binder, camera, new Vector2Int(1990, 1080), "SkillUnselected");
                 yield return new WaitForSecondsRealtime(.55f);
                 yield return CombatReferenceGameViewEvidence.Capture("SkillUnselected");
-                Assert.That(firstCard.transform.Find("CardTitle").GetComponent<Text>().text,
+                Assert.That(firstCard.transform.Find("SelectionVisual/HoverVisual/CardTitle").GetComponent<Text>().text,
                     Is.EqualTo(card.Skill.Name));
-                Assert.That(firstCard.transform.Find("FilmFace/CostPlate/CardCost").GetComponent<Text>().text,
+                Assert.That(firstCard.transform.Find("SelectionVisual/HoverVisual/FilmFace/CostPlate/CardCost").GetComponent<Text>().text,
                     Is.EqualTo("MP 2"));
                 Click(firstCard);
                 Assert.That(binder.ViewState.SelectedCardRuntimeId, Is.EqualTo(selectedCard));
-                Assert.That(Buttons(cards)[selectionIndex].transform.Find("FilmFace/CostPlate/CardState").GetComponent<Text>().text,
+                Assert.That(Buttons(cards)[selectionIndex].transform.Find("SelectionVisual/HoverVisual/FilmFace/CostPlate/CardState").GetComponent<Text>().text,
                     Is.EqualTo("선택됨"));
                 Assert.That(session.CardExchangeIndex, Is.EqualTo(1));
                 Assert.That(enemy.HP, Is.EqualTo(20));
                 Assert.That(binder.transform.Find("CommittedFilmCardPresentation"), Is.Null,
                     "Selecting a card must not play a committed execution.");
                 yield return new WaitForSecondsRealtime(0.2f);
-                Assert.That(((RectTransform)Buttons(cards)[selectionIndex].transform).anchoredPosition.y,
+                Assert.That(((RectTransform)Buttons(cards)[selectionIndex].transform.Find("SelectionVisual")).anchoredPosition.y,
                     Is.EqualTo(8f).Within(0.1f));
                 yield return CombatReferenceGameViewEvidence.Capture("CardSelected");
                 yield return null;
@@ -261,7 +369,7 @@ namespace Game.Tests.UI
                     Assert.That(Get<GameObject>(binder, "handoffListRoot").activeSelf, Is.False);
                     Assert.That(Buttons(Get<GameObject>(binder, "itemListRoot")).Length, Is.EqualTo(18));
                     Click(Buttons(Get<GameObject>(binder, "itemListRoot"))[0]);
-                    Assert.That(Buttons(Get<GameObject>(binder, "itemListRoot"))[0].transform.Find("DiagonalItemPlate").GetComponent<Image>().sprite,
+                    Assert.That(Buttons(Get<GameObject>(binder, "itemListRoot"))[0].transform.Find("SelectionVisual/HoverVisual/DiagonalItemPlate").GetComponent<Image>().sprite,
                         Is.EqualTo(authoredRow));
                     if (!itemArtChecked)
                     {
@@ -276,7 +384,7 @@ namespace Game.Tests.UI
                     Assert.That(binder.ViewState.SelectedItem.ItemId, Is.EqualTo("test.0"));
                     Assert.That(binder.ViewState.SelectedCardRuntimeId, Is.Null);
                     Assert.That(Label(Buttons(Get<GameObject>(binder, "itemListRoot"))[0]), Is.EqualTo("검증 아이템 1"));
-                    Assert.That(Buttons(Get<GameObject>(binder, "itemListRoot"))[0].transform.Find("ItemQuantity").GetComponent<Text>().text,
+                    Assert.That(Buttons(Get<GameObject>(binder, "itemListRoot"))[0].transform.Find("SelectionVisual/HoverVisual/ItemQuantity").GetComponent<Text>().text,
                         Is.EqualTo("x002"));
                     Assert.That(itemSource.UseCount, Is.Zero);
                     yield return RenderAndCheck(binder, camera, size, "Items");

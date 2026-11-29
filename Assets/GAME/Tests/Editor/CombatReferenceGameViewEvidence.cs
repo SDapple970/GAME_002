@@ -15,6 +15,11 @@ namespace Game.Tests.UI
         internal static void Configure()
         {
             if (Application.isBatchMode) return;
+            ConfigureSize(1990, 1080);
+        }
+
+        private static void ConfigureSize(int width, int height)
+        {
             Assembly editor = typeof(EditorWindow).Assembly;
             Type sizesType = editor.GetType("UnityEditor.GameViewSizes");
             Type singleton = typeof(ScriptableSingleton<>).MakeGenericType(sizesType);
@@ -24,7 +29,7 @@ namespace Game.Tests.UI
             Type sizeType = editor.GetType("UnityEditor.GameViewSize");
             Type modeType = editor.GetType("UnityEditor.GameViewSizeType");
             object size = Activator.CreateInstance(sizeType, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
-                null, new[] { Enum.Parse(modeType, "FixedResolution"), (object)1990, 1080, "Combat reference 1990x1080" }, null);
+                null, new[] { Enum.Parse(modeType, "FixedResolution"), (object)width, height, $"Combat reference {width}x{height}" }, null);
             group.GetType().GetMethod("AddCustomSize").Invoke(group, new[] { size });
             int count = (int)group.GetType().GetMethod("GetTotalCount").Invoke(group, null);
             Type viewType = editor.GetType("UnityEditor.GameView");
@@ -35,9 +40,30 @@ namespace Game.Tests.UI
             view.Focus();
         }
 
+        internal static IEnumerator CaptureRewardAt(int width, int height)
+        {
+            if (Application.isBatchMode) yield break;
+            ConfigureSize(width, height);
+            yield return new WaitForSecondsRealtime(.3f);
+            Canvas.ForceUpdateCanvases();
+            Assert.That(Screen.width, Is.EqualTo(width));
+            Assert.That(Screen.height, Is.EqualTo(height));
+            string path = $"Logs/RewardUI-1B-After-{width}x{height}.png";
+            ScreenCapture.CaptureScreenshot(path);
+            for (int frame = 0; frame < 30 && !File.Exists(path); frame++) yield return null;
+            Assert.That(File.Exists(path), Is.True, "Game View screenshot was not written.");
+        }
+
         internal static IEnumerator Capture(string state)
         {
             if (Application.isBatchMode) yield break;
+            if (Screen.width != 1990 || Screen.height != 1080)
+            {
+                ConfigureSize(1990, 1080);
+                float deadline = Time.realtimeSinceStartup + 2f;
+                while ((Screen.width != 1990 || Screen.height != 1080) && Time.realtimeSinceStartup < deadline)
+                    yield return null;
+            }
             yield return null;
             Canvas.ForceUpdateCanvases();
             Assert.That(Screen.width, Is.EqualTo(1990), "Evidence must use the source-video resolution.");

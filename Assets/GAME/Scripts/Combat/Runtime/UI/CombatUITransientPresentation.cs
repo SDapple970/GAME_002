@@ -13,6 +13,7 @@ namespace Game.Combat.UI
         private bool _fadeIn;
         private bool _configured;
         private bool _started;
+        private bool _standoff;
 
         private void OnEnable()
         {
@@ -59,7 +60,10 @@ namespace Game.Combat.UI
                     line.GetComponent<Image>().raycastTarget = false;
                 }
             }
-            return Play(rect, duration, new Vector2(0f, 18f), true);
+            CombatUITransientPresentation banner = Play(rect, duration, new Vector2(0f, 18f), true);
+            banner._standoff = true;
+            banner.GetComponent<CanvasGroup>().ignoreParentGroups = true;
+            return banner;
         }
 
         internal static CombatUITransientPresentation Flash(RectTransform parent, Color color)
@@ -124,7 +128,9 @@ namespace Game.Combat.UI
             for (float elapsed = 0f; elapsed < duration; elapsed += Time.unscaledDeltaTime)
             {
                 float t = Mathf.Clamp01(elapsed / duration);
-                group.alpha = fadeIn ? Mathf.Min(t / 0.15f, (1f - t) / 0.35f, 1f) : 1f - t;
+                group.alpha = _standoff
+                    ? Mathf.Min(elapsed / 0.2f, (duration - elapsed) / 0.2f, 1f)
+                    : fadeIn ? Mathf.Min(t / 0.15f, (1f - t) / 0.35f, 1f) : 1f - t;
                 rect.anchoredPosition = origin + drift * t;
                 yield return null;
             }

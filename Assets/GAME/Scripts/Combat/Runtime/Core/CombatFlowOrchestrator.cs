@@ -37,6 +37,27 @@ namespace Game.Combat.Core
         private bool _isReplacingDeclaration;
         private bool _isExecutingAllOut;
         private bool _isExecutingItem;
+        private object _standoffPresentationOwner;
+        private int _lastStandoffPresentationIndex;
+
+        internal bool BeginStandoffPresentation(CombatSession session, object owner)
+        {
+            if (owner == null || !IsFinalExchangeBound() || !ReferenceEquals(session, _session) ||
+                _boundStateMachine.Phase != Phase.Standoff || _standoffPresentationOwner != null ||
+                _lastStandoffPresentationIndex == session.CardExchangeIndex)
+                return false;
+            _standoffPresentationOwner = owner;
+            _lastStandoffPresentationIndex = session.CardExchangeIndex;
+            _pendingDecisionRequest = null;
+            return true;
+        }
+
+        internal void EndStandoffPresentation(object owner)
+        {
+            if (!ReferenceEquals(_standoffPresentationOwner, owner)) return;
+            _standoffPresentationOwner = null;
+            RequestPump();
+        }
         private float _allOutDecisionRemaining;
         private CombatClashSeriesConfig? _seriesValidationConfig;
         private Func<CombatClashSeriesState, ISkill> _seriesFinalSkillSelector;
@@ -59,6 +80,7 @@ namespace Game.Combat.Core
         public event Action<CombatExchangeDecisionRequest> ClashSeriesDecisionRequested;
         public event Action<CombatClashRoundPresentationRequest> ClashRoundPresentationRequested;
         internal event Action<CombatClashSeriesState, CombatClashRoundResult> ClashFeedbackAvailable;
+        internal event Action<ICombatant, ICombatant, CombatClashResolution> SingleClashResolved;
         public event Action ClashSeriesValidationEnabled;
         public event Action CombatItemOptionsChanged;
         public event Action<CombatApproachPresentationRequest> ApproachPresentationRequested;
@@ -424,7 +446,7 @@ namespace Game.Combat.Core
 
         public void Tick(float deltaSeconds, float unscaledDeltaSeconds)
         {
-            if (!IsFinalExchangeBound() || _isExecutingAllOut || _isExecutingItem)
+            if (!IsFinalExchangeBound() || _isExecutingAllOut || _isExecutingItem || _standoffPresentationOwner != null)
                 return;
 
             if (GameStateMachine.Instance?.Is(GameState.Paused) == true || Time.timeScale <= 0f)
@@ -493,7 +515,7 @@ namespace Game.Combat.Core
 
         public void AdvanceUntilBlocked()
         {
-            if (!IsFinalExchangeBound())
+            if (!IsFinalExchangeBound() || _standoffPresentationOwner != null)
                 return;
 
             if (_isPumping || _isTicking || _isReplacingDeclaration || _isExecutingAllOut || _isExecutingItem)
@@ -509,7 +531,7 @@ namespace Game.Combat.Core
                 {
                     _pumpRequested = false;
                     int automaticSteps = 0;
-                    while (IsFinalExchangeBound())
+                    while (IsFinalExchangeBound() && _standoffPresentationOwner == null)
                     {
                         Phase phaseBefore = _boundStateMachine.Phase;
                         int versionBefore = _session.ExchangeState.Version;
@@ -531,7 +553,7 @@ namespace Game.Combat.Core
                         }
                     }
                 }
-                while (_pumpRequested && IsFinalExchangeBound());
+                while (_pumpRequested && IsFinalExchangeBound() && _standoffPresentationOwner == null);
             }
             finally
             {
@@ -543,7 +565,7 @@ namespace Game.Combat.Core
             CombatAttackDeclaration declaration,
             int expectedExchangeVersion)
         {
-            if (_isExecutingItem || !IsFinalExchangeBound() ||
+            if (_isExecutingItem || _standoffPresentationOwner != null || !IsFinalExchangeBound() ||
                 !HasRequiredCard(declaration?.Attacker, declaration?.Skill,
                     CombatCardKind.Normal, declaration?.CardRuntimeId) ||
                 !CanInvestBp(declaration?.Attacker, declaration?.Skill,
@@ -867,7 +889,7 @@ namespace Game.Combat.Core
 
         public bool YieldStandoffAttackAuthority(Side yieldingSide, int expectedExchangeVersion)
         {
-            if (_isExecutingItem || !IsFinalExchangeBound() || _session.ExchangeState.CurrentAttackSide != yieldingSide ||
+            if (_isExecutingItem || _standoffPresentationOwner != null || !IsFinalExchangeBound() || _session.ExchangeState.CurrentAttackSide != yieldingSide ||
                 !_boundStateMachine.TryGrantStandoffAttackAuthority(
                     Opposite(yieldingSide), expectedExchangeVersion))
             {
@@ -885,7 +907,7 @@ namespace Game.Combat.Core
             out CombatOvercomeResult result)
         {
             result = null;
-            if (_isExecutingItem || !IsFinalExchangeBound() ||
+            if (_isExecutingItem || _standoffPresentationOwner != null || !IsFinalExchangeBound() ||
                 !_boundStateMachine.TryExecuteOvercome(actor, expectedExchangeVersion, out result))
             {
                 return false;
@@ -1113,7 +1135,43 @@ namespace Game.Combat.Core
                 attackerInput,
                 responderInput,
                 _randomSource);
-            return _boundStateMachine.TryResolveClash(rule, exchange.Version);
+            bool resolved = _boundStateMachine.TryResolveClash(rule, exchange.Version);
+            if (resolved && rule.LastResolution != null && SingleClashResolved != null)
+            {
+                foreach (Action<ICombatant, ICombatant, CombatClashResolution> handler in SingleClashResolved.GetInvocationList())
+                {
+                    try { handler(attack.Attacker, response.Responder, rule.LastResolution); }
+                    catch (Exception exception) { Debug.LogException(exception, this); }
+                }
+            }
+            if (resolved && rule.LastResolution != null)
+                PublishSingleClashPresentation(exchange, attack, response, rule.LastResolution);
+            return resolved;
+        }
+
+        private void PublishSingleClashPresentation(CombatExchangeState exchange,
+            CombatAttackDeclaration attack, CombatResponseDeclaration response, CombatClashResolution resolution)
+        {
+            int bindingId = _bindingId;
+            int version = exchange.Version;
+            var result = new CombatClashRoundResult(1,
+                resolution.AttackerReClashScore ?? resolution.AttackerFirstScore,
+                resolution.ResponderReClashScore ?? resolution.ResponderFirstScore,
+                0, 0, 0, 0, true, resolution.Outcome, resolution.Outcome);
+            CombatClashRoundPresentationRequest request = null;
+            request = new CombatClashRoundPresentationRequest(version, 0, result, attack.Attacker,
+                response.Responder, attack.Skill, response.Skill, () =>
+                {
+                    if (bindingId != _bindingId || !IsFinalExchangeBound() ||
+                        _boundStateMachine.Phase != Phase.ApplyOutcome ||
+                        _session.ExchangeState.Version != version ||
+                        !ReferenceEquals(_pendingRoundPresentationRequest, request)) return false;
+                    _pendingRoundPresentationRequest = null;
+                    RequestPump();
+                    return true;
+                }, true);
+            _pendingRoundPresentationRequest = request;
+            InvokeClashRoundPresenter(request);
         }
 
         private bool TryAdvanceClashSeries(CombatExchangeState exchange)
@@ -1213,6 +1271,11 @@ namespace Game.Combat.Core
                 () => CompleteClashRoundPresentation(bindingId, series, result.ComparisonNumber, version));
             _pendingRoundPresentationRequest = request;
             TraceClash($"PresentationRequested request={request.GetHashCode()}");
+            InvokeClashRoundPresenter(request);
+        }
+
+        private void InvokeClashRoundPresenter(CombatClashRoundPresentationRequest request)
+        {
             Action<CombatClashRoundPresentationRequest> handlers = ClashRoundPresentationRequested;
             if (handlers == null)
             {
@@ -1340,6 +1403,8 @@ namespace Game.Combat.Core
 
         private bool TryAdvanceApplyOutcome(CombatExchangeState exchange)
         {
+            if (_pendingRoundPresentationRequest != null)
+                return false;
             int version = exchange.Version;
             if (!exchange.IsOutcomePrepared)
                 return _boundStateMachine.TryPrepareOutcome(version);
@@ -1750,6 +1815,8 @@ namespace Game.Combat.Core
             }
 
             _bindingId++;
+            _standoffPresentationOwner = null;
+            _lastStandoffPresentationIndex = 0;
             _boundStateMachine = null;
             _randomSource = null;
             _clashInputProvider = null;

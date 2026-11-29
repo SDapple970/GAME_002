@@ -532,7 +532,10 @@ namespace Game.Tests.Integration
                 Assert.That(Object.FindFirstObjectByType<CombatFieldLock>().IsLocked, Is.True);
                 if (useCardButtons)
                 {
-                    yield return new WaitForSecondsRealtime(.6f);
+                    yield return new WaitForSecondsRealtime(.25f);
+                    yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("ProductionStandoff_2D5B");
+                    yield return new WaitForSecondsRealtime(1.4f);
+                    yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("ProductionStandoffRestored_2D5B");
                     yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("ProductionCombat");
                 }
                 if (endReason == CombatEndReason.Abort)
@@ -583,6 +586,13 @@ namespace Game.Tests.Integration
                         .All(ui => !ui.IsBound && !ui.gameObject.activeInHierarchy), Is.True);
                 }
                 var panel = Object.FindFirstObjectByType<RewardUIPanel>(); Assert.That(panel.IsOpen, Is.True);
+                if (useCardButtons && endReason == CombatEndReason.Victory)
+                {
+                    yield return new WaitForSecondsRealtime(1f);
+                    yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("RewardAfter");
+                    yield return Game.Tests.UI.CombatReferenceGameViewEvidence.CaptureRewardAt(1280, 720);
+                    yield return Game.Tests.UI.CombatReferenceGameViewEvidence.CaptureRewardAt(1280, 1024);
+                }
                 ButtonOf(panel, "closeButton").onClick.Invoke();
                 if (endReason == CombatEndReason.Defeat)
                 {

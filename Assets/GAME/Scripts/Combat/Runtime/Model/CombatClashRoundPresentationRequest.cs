@@ -15,6 +15,7 @@ namespace Game.Combat.Model
         public ICombatant Responder { get; }
         public ISkill AttackSkill { get; }
         public ISkill ResponseSkill { get; }
+        internal bool IsSingleClash { get; }
 
         internal CombatClashRoundPresentationRequest(
             int exchangeVersion,
@@ -24,7 +25,8 @@ namespace Game.Combat.Model
             ICombatant responder,
             ISkill attackSkill,
             ISkill responseSkill,
-            Func<bool> completion)
+            Func<bool> completion,
+            bool isSingleClash = false)
         {
             ExchangeVersion = exchangeVersion;
             SeriesToken = seriesToken;
@@ -33,6 +35,7 @@ namespace Game.Combat.Model
             Responder = responder;
             AttackSkill = attackSkill;
             ResponseSkill = responseSkill;
+            IsSingleClash = isSingleClash;
             _completion = completion;
         }
 

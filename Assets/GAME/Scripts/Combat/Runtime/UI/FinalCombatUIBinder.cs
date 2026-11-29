@@ -139,6 +139,19 @@ namespace Game.Combat.UI
         private CombatUITransientPresentation _standoffPresentation;
         private readonly List<CombatUITransientPresentation> _presentationEffects = new();
         private int _lastStandoffPresentationVersion = -1;
+        private Coroutine _standoffRoutine;
+        private CanvasGroup _standoffPanelGroup;
+        private float _standoffPanelAlpha;
+        private bool _standoffPanelInteractable;
+        private bool _standoffPanelBlocksRaycasts;
+        private GameObject _clashComparison;
+        private Coroutine _clashComparisonTimeout;
+        private Text _clashAllyValue;
+        private Text _clashEnemyValue;
+        private Text _clashVerdict;
+        private bool _clashResultHidden;
+        private RectMask2D _hoverCardMask;
+        private Vector4 _hoverCardMaskPadding;
 
         public bool IsBound => _controller != null && _session != null;
         public PlayerCombatDecisionViewState ViewState => _viewState;
@@ -147,6 +160,24 @@ namespace Game.Combat.UI
         {
             BindStaticButtons();
             ApplyDisplayFont();
+            EnlargeReferenceStatus();
+        }
+
+        private void EnlargeReferenceStatus()
+        {
+            if (!UsesVideoDesign) return;
+
+            Transform status = panelRoot.transform.Find("Status");
+            if (status == null) return;
+            foreach (string name in new[] { "PlayerStatus", "EnemyStatus" })
+            {
+                Transform plate = status.Find(name);
+                if (plate != null) plate.localScale = new Vector3(1.2f, 1.35f, 1f);
+            }
+
+            // Keep guidance below the enlarged right-hand plate.
+            if (status.Find("CombatGuidance") is RectTransform guidance)
+                guidance.anchoredPosition = new Vector2(guidance.anchoredPosition.x, -170f);
         }
 
         private void OnEnable()
@@ -222,6 +253,15 @@ namespace Game.Combat.UI
             _session = session;
             _stateMachine = stateMachine;
             _orchestrator = orchestrator;
+            ScrollRect cardScroll = skillListRoot != null ? skillListRoot.GetComponentInParent<ScrollRect>(true) : null;
+            _hoverCardMask = cardScroll != null && cardScroll.viewport != null ? cardScroll.viewport.GetComponent<RectMask2D>() : null;
+            if (_hoverCardMask != null)
+            {
+                _hoverCardMaskPadding = _hoverCardMask.padding;
+                Vector4 padding = _hoverCardMaskPadding;
+                padding.w -= 40f;
+                _hoverCardMask.padding = padding;
+            }
             _displayedExchangeIndex = session.CardExchangeIndex;
             _lastClashFeedback = null;
             _showExchangeFeedback = false;
@@ -231,6 +271,7 @@ namespace Game.Combat.UI
             _session.ExchangeState.OnStateChanged += HandleExchangeStateChanged;
             _session.CardCommitted += HandleCardCommitted;
             _orchestrator.ClashFeedbackAvailable += HandleClashFeedback;
+            _orchestrator.SingleClashResolved += HandleSingleClashResolved;
             if (!_controller.Bind(orchestrator, session))
             {
                 Unbind();
@@ -246,15 +287,22 @@ namespace Game.Combat.UI
             StartEntranceAnimation();
             _presentationDirector = orchestrator.GetComponent<CombatDirector>();
             if (_presentationDirector != null)
+            {
                 _presentationDirector.FinalPresentationCueRaised += HandlePresentationCue;
+                _presentationDirector.ClashComparisonStageChanged += HandleClashComparisonStage;
+            }
             if (stateMachine.Phase == Phase.Standoff)
                 PresentStandoff();
         }
 
         public void Unbind()
         {
+            FinishStandoff();
             if (_presentationDirector != null)
+            {
                 _presentationDirector.FinalPresentationCueRaised -= HandlePresentationCue;
+                _presentationDirector.ClashComparisonStageChanged -= HandleClashComparisonStage;
+            }
             _presentationDirector = null;
             foreach (CombatUITransientPresentation effect in _presentationEffects)
                 if (effect != null) effect.Dismiss();
@@ -265,7 +313,13 @@ namespace Game.Combat.UI
             if (_stateMachine != null)
                 _stateMachine.OnPhaseChanged -= HandlePhaseChanged;
             if (_orchestrator != null)
+            {
                 _orchestrator.ClashFeedbackAvailable -= HandleClashFeedback;
+                _orchestrator.SingleClashResolved -= HandleSingleClashResolved;
+            }
+            ClearClashComparison();
+            if (_hoverCardMask != null) _hoverCardMask.padding = _hoverCardMaskPadding;
+            _hoverCardMask = null;
             if (_session != null)
             {
                 _session.ExchangeState.OnStateChanged -= HandleExchangeStateChanged;
@@ -319,10 +373,10 @@ namespace Game.Combat.UI
 
         private void HandlePhaseChanged(Phase previous, Phase next)
         {
-            if (next != Phase.Standoff && _standoffPresentation != null)
-                _standoffPresentation.Dismiss();
             if (next == Phase.ExitCombat)
             {
+                FinishStandoff();
+                ClearClashComparison();
                 _cardCommitFeedback = null;
                 _shownCommittedCards.Clear();
                 _feedbackSeries = null;
@@ -492,11 +546,59 @@ namespace Game.Combat.UI
         private void PresentStandoff()
         {
             if (!PreparePresentation() || _stateMachine?.Phase != Phase.Standoff ||
-                _lastStandoffPresentationVersion == _session.ExchangeState.Version) return;
-            _lastStandoffPresentationVersion = _session.ExchangeState.Version;
-            _standoffPresentation = CombatUITransientPresentation.Banner((RectTransform)panelRoot.transform,
-                displayFont, $"standoff  #{_session.CardExchangeIndex}", UsesVideoDesign ? 2.9f : 0.7f);
-            TrackPresentation(_standoffPresentation);
+                _lastStandoffPresentationVersion == _session.CardExchangeIndex ||
+                !_orchestrator.BeginStandoffPresentation(_session, this)) return;
+            _lastStandoffPresentationVersion = _session.CardExchangeIndex;
+            try
+            {
+                ResetPresentation();
+                _standoffPanelGroup = PresentationGroup((RectTransform)panelRoot.transform);
+                _standoffPanelAlpha = _standoffPanelGroup.alpha;
+                _standoffPanelInteractable = _standoffPanelGroup.interactable;
+                _standoffPanelBlocksRaycasts = _standoffPanelGroup.blocksRaycasts;
+                _standoffPanelGroup.alpha = 0f;
+                _standoffPanelGroup.interactable = false;
+                _standoffPanelGroup.blocksRaycasts = false;
+                _standoffPresentation = CombatUITransientPresentation.Banner((RectTransform)panelRoot.transform,
+                    displayFont, $"standoff  #{_session.CardExchangeIndex}", 1.2f);
+                TrackPresentation(_standoffPresentation);
+                _standoffRoutine = StartCoroutine(PlayStandoff());
+            }
+            catch
+            {
+                FinishStandoff();
+                throw;
+            }
+        }
+
+        private IEnumerator PlayStandoff()
+        {
+            yield return new WaitForSecondsRealtime(1.2f);
+            const float fadeDuration = 0.3f;
+            for (float elapsed = 0f; elapsed < fadeDuration; elapsed += Time.unscaledDeltaTime)
+            {
+                if (_standoffPanelGroup == null) break;
+                _standoffPanelGroup.alpha = _standoffPanelAlpha * Mathf.Clamp01(elapsed / fadeDuration);
+                yield return null;
+            }
+            _standoffRoutine = null;
+            FinishStandoff();
+        }
+
+        private void FinishStandoff()
+        {
+            if (_standoffRoutine != null) StopCoroutine(_standoffRoutine);
+            _standoffRoutine = null;
+            if (_standoffPresentation != null) _standoffPresentation.Dismiss();
+            _standoffPresentation = null;
+            if (_standoffPanelGroup != null)
+            {
+                _standoffPanelGroup.alpha = _standoffPanelAlpha;
+                _standoffPanelGroup.interactable = _standoffPanelInteractable;
+                _standoffPanelGroup.blocksRaycasts = _standoffPanelBlocksRaycasts;
+                _standoffPanelGroup = null;
+            }
+            _orchestrator?.EndStandoffPresentation(this);
         }
 
         private bool IsSessionMember(ICombatant combatant)
@@ -1050,11 +1152,6 @@ namespace Game.Combat.UI
                 cardRect.anchorMin = Vector2.zero;
                 cardRect.anchorMax = Vector2.one;
                 cardRect.offsetMin = cardRect.offsetMax = Vector2.zero;
-                float start = cardId.HasValue && _cardOffsets.TryGetValue(cardId.Value, out float offset) ? offset : 0f;
-                float target = selected ? 8f : 0f;
-                cardRect.anchoredPosition = Vector2.up * start;
-                if (isActiveAndEnabled && start != target)
-                    StartCoroutine(AnimateSelectedCard(cardRect, start, target, cardId));
             }
 
             Image face = CreateCardGraphic<Image>(frame.transform, "FilmFace", 0f, 1f, 14f);
@@ -1123,6 +1220,15 @@ namespace Game.Combat.UI
                 colors.pressedColor = new Color32(0, 61, 255, 255);
                 button.colors = colors;
             }
+            if (Application.isPlaying && button.name != "CommittedFilmCard")
+            {
+                RectTransform selection = CreateHoverVisual(button, 1.10f, selected ? 7f : 15f);
+                float start = cardId.HasValue && _cardOffsets.TryGetValue(cardId.Value, out float offset) ? offset : 0f;
+                float target = selected ? 8f : 0f;
+                selection.anchoredPosition = Vector2.up * start;
+                if (isActiveAndEnabled && start != target)
+                    StartCoroutine(AnimateSelectedCard(selection, start, target, cardId));
+            }
         }
 
         private void StyleVideoItem(Button button, CombatItemOption item, bool selected)
@@ -1163,6 +1269,50 @@ namespace Game.Combat.UI
             colors.normalColor = colors.disabledColor = colors.selectedColor =
                 colors.highlightedColor = colors.pressedColor = Color.clear;
             button.colors = colors;
+            if (Application.isPlaying) CreateHoverVisual(button, 1.05f, 0f);
+        }
+
+        private static RectTransform CreateHoverVisual(Button button, float scale, float lift)
+        {
+            RectTransform root = (RectTransform)button.transform;
+            GameObject selectionObject = new GameObject("SelectionVisual", typeof(RectTransform));
+            RectTransform selection = (RectTransform)selectionObject.transform;
+            selection.SetParent(root, false);
+            selection.anchorMin = Vector2.zero; selection.anchorMax = Vector2.one;
+            selection.offsetMin = selection.offsetMax = Vector2.zero;
+            GameObject visualObject = new GameObject("HoverVisual", typeof(RectTransform));
+            RectTransform visual = (RectTransform)visualObject.transform;
+            visual.SetParent(selection, false);
+            visual.anchorMin = Vector2.zero; visual.anchorMax = Vector2.one;
+            visual.offsetMin = visual.offsetMax = Vector2.zero;
+            Image input = button.GetComponent<Image>();
+            if (input != null && input.color.a > 0f)
+            {
+                GameObject backgroundObject = new GameObject("Background", typeof(RectTransform), typeof(Image));
+                backgroundObject.transform.SetParent(visual, false);
+                Image background = backgroundObject.GetComponent<Image>();
+                background.sprite = input.sprite;
+                background.type = input.type;
+                background.color = input.color;
+                background.material = input.material;
+                background.raycastTarget = false;
+                background.rectTransform.anchorMin = Vector2.zero; background.rectTransform.anchorMax = Vector2.one;
+                background.rectTransform.offsetMin = background.rectTransform.offsetMax = Vector2.zero;
+                button.targetGraphic = background;
+                input.color = Color.clear;
+            }
+            if (input != null) input.raycastTarget = true;
+            for (int i = root.childCount - 1; i >= 0; i--)
+            {
+                Transform child = root.GetChild(i);
+                if (child != selection)
+                {
+                    child.SetParent(visual, false);
+                    child.SetSiblingIndex(input != null && button.targetGraphic != input ? 1 : 0);
+                }
+            }
+            button.gameObject.AddComponent<CombatHoverPresentation>().Configure(visual, scale, lift);
+            return selection;
         }
 
         private Sprite FindSkillArtwork(ISkill skill)
@@ -1459,6 +1609,10 @@ namespace Game.Combat.UI
             if (_staticButtonsBound)
                 return;
 
+            if (Application.isPlaying && UsesVideoDesign)
+                foreach (Button button in new[] { actMenuButton, skillMenuButton, itemsMenuButton })
+                    PrepareMenuHover(button);
+
             confirmButton?.onClick.AddListener(HandleConfirm);
             cancelButton?.onClick.AddListener(HandleCancel);
             noResponseButton?.onClick.AddListener(HandleNoResponse);
@@ -1469,6 +1623,27 @@ namespace Game.Combat.UI
             skillMenuButton?.onClick.AddListener(HandleSkillMenu);
             itemsMenuButton?.onClick.AddListener(HandleItemsMenu);
             _staticButtonsBound = true;
+        }
+
+        private static void PrepareMenuHover(Button button)
+        {
+            if (button == null || button.GetComponent<CombatHoverPresentation>() != null) return;
+            CombatReferenceGraphic sector = button.targetGraphic as CombatReferenceGraphic;
+            if (sector == null) return;
+            CombatReferenceGraphic hit = Instantiate(sector, button.transform);
+            hit.name = "HoverInputSector";
+            hit.color = Color.clear;
+            hit.raycastTarget = true;
+            sector.raycastTarget = false;
+            GameObject child = new GameObject("MenuHoverVisual", typeof(RectTransform));
+            RectTransform visual = (RectTransform)child.transform;
+            visual.SetParent(button.transform, false);
+            visual.anchorMin = Vector2.zero; visual.anchorMax = Vector2.one;
+            visual.offsetMin = visual.offsetMax = Vector2.zero;
+            sector.transform.SetParent(visual, false);
+            Text label = button.GetComponentInChildren<Text>(true);
+            if (label != null) label.transform.SetParent(visual, false);
+            button.gameObject.AddComponent<CombatHoverPresentation>().Configure(visual, 1.08f, 0f);
         }
 
         private void UnbindStaticButtons()
@@ -1525,9 +1700,9 @@ namespace Game.Combat.UI
             CombatClashSeriesState series = _session.ExchangeState.ClashSeries;
             if (!string.IsNullOrEmpty(_cardCommitFeedback) && phase != Phase.ExitCombat)
                 details += $"\n{_cardCommitFeedback}";
-            if (!string.IsNullOrEmpty(_lastComparisonFeedback) && phase == Phase.Clash)
+            if (!_clashResultHidden && !string.IsNullOrEmpty(_lastComparisonFeedback) && phase == Phase.Clash)
                 details += $"\n{_lastComparisonFeedback}";
-            if (!string.IsNullOrEmpty(_lastClashFeedback) && phase != Phase.ExitCombat)
+            if (!_clashResultHidden && !string.IsNullOrEmpty(_lastClashFeedback) && phase != Phase.ExitCombat)
                 details += $"\n{_lastClashFeedback}";
             if (_showExchangeFeedback && phase != Phase.ExitCombat && _session.HasHandValidation)
                 details += $"\n{_displayedExchangeIndex}합 시작 · 기존 카드 사용 상태 초기화";
@@ -1590,6 +1765,7 @@ namespace Game.Combat.UI
 
             if (_session.CardExchangeIndex != _displayedExchangeIndex)
             {
+                ClearClashComparison();
                 _displayedExchangeIndex = _session.CardExchangeIndex;
                 _cardCommitFeedback = null;
                 _shownCommittedCards.Clear();
@@ -1608,6 +1784,8 @@ namespace Game.Combat.UI
 
         private void HandleCardCommitted(ICombatant actor, CombatHandCard card)
         {
+            if (IsBound && _stateMachine.Phase != Phase.ExitCombat)
+                ClearClashComparison();
             if (!IsBound || _stateMachine.Phase == Phase.ExitCombat || actor?.Side != Side.Allies || card == null)
                 return;
             ObserveCombatFeedback();
@@ -1643,6 +1821,11 @@ namespace Game.Combat.UI
             bool changed = false;
             if (result != null && result.ComparisonNumber > _lastFeedbackComparison)
             {
+                CombatAttackDeclaration declaration = _session.ExchangeState.CurrentDeclaration;
+                ICombatant responder = _session.ExchangeState.CurrentResponse?.Responder;
+                if (_presentationDirector == null)
+                    ShowClashComparison(declaration?.Attacker, responder, result.AttackerPower,
+                        result.ResponderPower, result.ComparisonOutcome, true);
                 _lastFeedbackComparison = result.ComparisonNumber;
                 string comparison = FormatClashOutcome(result.ComparisonOutcome, attacker)
                     .Replace("Clash 최종 결과 · ", string.Empty);
@@ -1655,6 +1838,137 @@ namespace Game.Combat.UI
                 changed = true;
             }
             if (changed) RefreshStatus();
+        }
+
+        private void HandleSingleClashResolved(ICombatant attacker, ICombatant responder, CombatClashResolution result)
+        {
+            if (!IsBound || result == null || _presentationDirector != null) return;
+            ShowClashComparison(attacker, responder,
+                result.AttackerReClashScore ?? result.AttackerFirstScore,
+                result.ResponderReClashScore ?? result.ResponderFirstScore, result.Outcome, true);
+        }
+
+        private void HandleClashComparisonStage(CombatClashRoundPresentationRequest request, int stage)
+        {
+            if (!IsBound || request?.Result == null) return;
+            if (stage == 0)
+            {
+                ShowClashComparison(request.Attacker, request.Responder, request.Result.AttackerPower,
+                    request.Result.ResponderPower, request.Result.ComparisonOutcome, false);
+                _clashResultHidden = true;
+                RefreshStatus();
+            }
+            else if (stage == 1)
+            {
+                _clashResultHidden = false;
+                RevealClashComparison(request.Attacker, request.Result.ComparisonOutcome);
+                RefreshStatus();
+            }
+            else
+            {
+                ClearClashComparison();
+                RefreshStatus();
+            }
+        }
+
+        private void ShowClashComparison(ICombatant attacker, ICombatant responder, int attackValue,
+            int responseValue, CombatClashOutcome outcome, bool immediateResult)
+        {
+            if (panelRoot == null || attacker == null || responder == null || attacker.Side == responder.Side) return;
+            ClearClashComparison();
+            bool allyAttacks = attacker.Side == Side.Allies;
+            ICombatant ally = allyAttacks ? attacker : responder;
+            ICombatant enemy = allyAttacks ? responder : attacker;
+            int allyValue = allyAttacks ? attackValue : responseValue;
+            int enemyValue = allyAttacks ? responseValue : attackValue;
+            _clashComparison = new GameObject("ClashComparison", typeof(RectTransform), typeof(Image), typeof(CanvasGroup));
+            RectTransform rect = (RectTransform)_clashComparison.transform;
+            rect.SetParent(panelRoot.transform, false);
+            rect.anchorMin = rect.anchorMax = new Vector2(.5f, 1f);
+            rect.pivot = new Vector2(.5f, 1f);
+            rect.anchoredPosition = new Vector2(0, -70);
+            rect.sizeDelta = new Vector2(720, 130);
+            Image background = _clashComparison.GetComponent<Image>();
+            background.color = new Color(0.02f, 0.03f, 0.08f, .9f);
+            background.raycastTarget = false;
+            CreateClashText(rect, GetCombatantLabel(ally), new Color32(92, 180, 255, 255), 0f, .4f, 24, .60f, 1f);
+            CreateClashText(rect, GetCombatantLabel(enemy), new Color32(255, 105, 105, 255), .6f, 1f, 24, .60f, 1f);
+            _clashAllyValue = CreateClashText(rect, allyValue.ToString(), new Color32(92, 180, 255, 255), 0f, .4f, 50, 0f, .65f);
+            _clashEnemyValue = CreateClashText(rect, enemyValue.ToString(), new Color32(255, 105, 105, 255), .6f, 1f, 50, 0f, .65f);
+            CreateClashText(rect, "VS", Color.white, .4f, .6f, 29, .5f, 1f);
+            _clashVerdict = CreateClashText(rect, "", Color.white, .4f, .6f, 29, 0f, .5f);
+            if (immediateResult)
+            {
+                RevealClashComparison(attacker, outcome);
+                _clashComparisonTimeout = StartCoroutine(HideClashComparison());
+            }
+            else
+                _clashComparisonTimeout = StartCoroutine(FadeClashComparison(_clashComparison.GetComponent<CanvasGroup>()));
+        }
+
+        private Text CreateClashText(RectTransform parent, string value, Color color, float left, float right, int size, float bottom, float top)
+        {
+            GameObject child = new GameObject("ClashLabel", typeof(RectTransform), typeof(Text));
+            RectTransform rect = (RectTransform)child.transform;
+            rect.SetParent(parent, false);
+            rect.anchorMin = new Vector2(left, bottom); rect.anchorMax = new Vector2(right, top);
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+            Text label = child.GetComponent<Text>();
+            label.font = displayFont != null ? displayFont : phaseText != null ? phaseText.font : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            label.text = value; label.color = color; label.fontSize = size;
+            label.alignment = TextAnchor.MiddleCenter; label.resizeTextForBestFit = true;
+            label.resizeTextMinSize = 18; label.resizeTextMaxSize = size; label.raycastTarget = false;
+            return label;
+        }
+
+        private void RevealClashComparison(ICombatant attacker, CombatClashOutcome outcome)
+        {
+            if (_clashAllyValue == null || _clashEnemyValue == null || attacker == null) return;
+            if (outcome == CombatClashOutcome.Tie)
+            {
+                _clashAllyValue.rectTransform.localScale = _clashEnemyValue.rectTransform.localScale = Vector3.one * 1.1f;
+                _clashVerdict.text = "동률";
+                return;
+            }
+            bool allyWon = (outcome == CombatClashOutcome.AttackerWin) == (attacker.Side == Side.Allies);
+            Text winner = allyWon ? _clashAllyValue : _clashEnemyValue;
+            Text loser = allyWon ? _clashEnemyValue : _clashAllyValue;
+            winner.rectTransform.localScale = Vector3.one * 1.25f;
+            loser.rectTransform.localScale = Vector3.one * .8f;
+            loser.color *= .5f;
+            _clashVerdict.text = allyWon ? "승리" : "패배";
+        }
+
+        private IEnumerator FadeClashComparison(CanvasGroup group)
+        {
+            float duration = _presentationDirector != null ? _presentationDirector.ClashRevealSeconds : 0f;
+            float elapsed = 0f;
+            group.alpha = duration > 0f ? 0f : 1f;
+            while (elapsed < duration && group != null)
+            {
+                if (GameStateMachine.Instance?.Is(GameState.Paused) != true) elapsed += Time.deltaTime;
+                group.alpha = Mathf.Clamp01(elapsed / duration);
+                yield return null;
+            }
+            if (group != null) group.alpha = 1f;
+            _clashComparisonTimeout = null;
+        }
+
+        private IEnumerator HideClashComparison()
+        {
+            yield return new WaitForSecondsRealtime(1.5f);
+            _clashComparisonTimeout = null;
+            ClearClashComparison();
+        }
+
+        private void ClearClashComparison()
+        {
+            if (_clashComparisonTimeout != null) StopCoroutine(_clashComparisonTimeout);
+            _clashComparisonTimeout = null;
+            if (_clashComparison != null) Destroy(_clashComparison);
+            _clashComparison = null;
+            _clashAllyValue = _clashEnemyValue = _clashVerdict = null;
+            _clashResultHidden = false;
         }
 
         private static string FormatClashOutcome(CombatClashOutcome outcome, ICombatant attacker)

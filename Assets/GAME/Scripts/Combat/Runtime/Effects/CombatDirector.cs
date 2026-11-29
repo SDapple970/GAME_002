@@ -23,6 +23,11 @@ namespace Game.Combat.Effects
         [Header("Fallback Animation Settings")]
         [SerializeField] private float fallbackApproachDuration = 0.2f;
         [SerializeField] private float fallbackActionDelay = 0.15f;
+        [Header("Clash Comparison Timing")]
+        [SerializeField, Min(0f)] private float clashRevealSeconds = 0.2f;
+        [SerializeField, Min(0f)] private float clashFirstHoldSeconds = 0.7f;
+        [SerializeField, Min(0f)] private float clashRepeatHoldSeconds = 0.35f;
+        [SerializeField, Min(0f)] private float clashResultSeconds = 0.3f;
 
         [Header("FinalExchange Presentation")]
         [SerializeField, Range(0.05f, 1f)] private float fallbackChainDecisionSlowScale = 0.25f;
@@ -53,6 +58,8 @@ namespace Game.Combat.Effects
         private CombatSession _numberSession;
 
         public event Action<CombatFinalPresentationCue> FinalPresentationCueRaised;
+        internal event Action<CombatClashRoundPresentationRequest, int> ClashComparisonStageChanged;
+        internal float ClashRevealSeconds => Mathf.Max(0f, clashRevealSeconds);
 
         public bool BindFinalExchange(
             CombatFlowOrchestrator orchestrator,
@@ -112,6 +119,9 @@ namespace Game.Combat.Effects
 
         public void UnbindFinalExchange()
         {
+            CombatClashRoundPresentationRequest interruptedClash = _activeClashRoundRequest;
+            if (interruptedClash != null)
+                RaiseClashComparisonStage(interruptedClash, 2);
             RestoreChainDecisionSlowMotion();
             if (_finalOrchestrator != null)
             {
@@ -144,6 +154,8 @@ namespace Game.Combat.Effects
             _finalOrchestrator = null;
             _finalSession = null;
             _lastOvercomePresentationVersion = -1;
+            // A detached presenter cannot leave the orchestrator waiting for its callback.
+            interruptedClash?.TryComplete();
         }
 
         public void PlayApproach(CombatAttackDeclaration declaration, Action onComplete)
@@ -217,7 +229,12 @@ namespace Game.Combat.Effects
         {
             ClearFloatingNumbers();
             if (_activeClashRoundRequest != null)
+            {
                 TraceClash("DirectorDisabledBeforeCompletion", _activeClashRoundRequest);
+                if (_activeClashRoundRoutine != null) StopCoroutine(_activeClashRoundRoutine);
+                RaiseClashComparisonStage(_activeClashRoundRequest, 2);
+                CompleteClashRound(_finalBindingId, _activeClashRoundRequest);
+            }
             UnbindFinalExchange();
 
             if (_activeResolutionRoutine != null)
@@ -419,15 +436,29 @@ namespace Game.Combat.Effects
             }
 
             int bindingId = _finalBindingId;
-            _activeClashRoundRoutine = StartCoroutine(Co_PlayClashRound(bindingId, request));
+            Coroutine routine = StartCoroutine(Co_PlayClashRound(bindingId, request));
+            if (ReferenceEquals(_activeClashRoundRequest, request)) _activeClashRoundRoutine = routine;
         }
 
         private IEnumerator Co_PlayClashRound(int bindingId, CombatClashRoundPresentationRequest request)
         {
             TraceClash("DirectorRoutineStarted", request);
             CombatClashRoundResult result = request.Result;
-            bool attackerWon = result.AttackerPower > result.ResponderPower;
-            bool responderWon = result.ResponderPower > result.AttackerPower;
+            RaiseClashComparisonStage(request, 0);
+            yield return WaitClashTiming(clashRevealSeconds);
+            yield return WaitClashTiming(result.ComparisonNumber <= 1 ? clashFirstHoldSeconds : clashRepeatHoldSeconds);
+            if (!IsCurrentClashRound(bindingId, request)) yield break;
+            RaiseClashComparisonStage(request, 1);
+            yield return WaitClashTiming(clashResultSeconds);
+            if (!IsCurrentClashRound(bindingId, request)) yield break;
+            RaiseClashComparisonStage(request, 2);
+            if (request.IsSingleClash)
+            {
+                CompleteClashRound(bindingId, request);
+                yield break;
+            }
+            bool attackerWon = result.ComparisonOutcome == CombatClashOutcome.AttackerWin;
+            bool responderWon = result.ComparisonOutcome == CombatClashOutcome.ResponderWin;
             ICombatant winner = attackerWon ? request.Attacker : responderWon ? request.Responder : null;
             ICombatant loser = attackerWon ? request.Responder : responderWon ? request.Attacker : null;
             ISkill skill = attackerWon ? request.AttackSkill : responderWon ? request.ResponseSkill : null;
@@ -455,6 +486,30 @@ namespace Game.Combat.Effects
             }
             TraceClash("DirectorRoutineEnded", request);
             CompleteClashRound(bindingId, request);
+        }
+
+        private IEnumerator WaitClashTiming(float seconds)
+        {
+            float elapsed = 0f;
+            float duration = Mathf.Max(0f, seconds);
+            while (elapsed < duration)
+            {
+                if (GameStateMachine.Instance?.Is(GameState.Paused) != true)
+                    elapsed += Time.deltaTime;
+                yield return null;
+            }
+        }
+
+        private bool IsCurrentClashRound(int bindingId, CombatClashRoundPresentationRequest request) =>
+            bindingId == _finalBindingId && ReferenceEquals(_activeClashRoundRequest, request) &&
+            IsCurrentFinalRequest(request?.ExchangeVersion ?? -1);
+
+        private void RaiseClashComparisonStage(CombatClashRoundPresentationRequest request, int stage)
+        {
+            if (ClashComparisonStageChanged == null) return;
+            foreach (Action<CombatClashRoundPresentationRequest, int> handler in ClashComparisonStageChanged.GetInvocationList())
+                try { handler(request, stage); }
+                catch (Exception exception) { Debug.LogException(exception, this); }
         }
 
         private void CompleteClashRound(int bindingId, CombatClashRoundPresentationRequest request)

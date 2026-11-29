@@ -5153,6 +5153,8 @@ MonoBehaviour:
   closeButton: {fileID: 2758232730349450430}
   restartButton: {fileID: 5380362589471938873}
   titleButton: {fileID: 7342853559478948967}
+  moneyDiskSprite: {fileID: 2681362498821409305, guid: f07720eb1aa72ff48828c425727d0785, type: 3}
+  experienceDiskSprite: {fileID: 21300000, guid: ad789e4770b4f66060ef3f9f58d333d7, type: 3}
   titleLegacyText: {fileID: 0}
   resultLegacyText: {fileID: 0}
   simpleMessageText: {fileID: 0}
