@@ -23,6 +23,41 @@ namespace Game.Tests.Combat
         private readonly List<GameObject> _createdObjects = new List<GameObject>();
 
         [UnityTest]
+        public IEnumerator ClashOutcome_WaitsForPreparationAndResultBeforeNextDecision()
+        {
+            yield return new EnterPlayMode();
+            yield return RunClashTimingScenario();
+            yield return new ExitPlayMode();
+        }
+
+        private IEnumerator RunClashTimingScenario()
+        {
+            Fixture f = CreateFixture(allyPower: 3, enemyPower: 1);
+            Assert.That(f.Bind(), Is.True);
+            CombatDirector director = CreateActiveDirector();
+            float resultHiddenAt = -1f, winningSkillAt = -1f, impactAt = -1f;
+            director.ClashComparisonStageChanged += (_, stage) => { if (stage == 2) resultHiddenAt = Time.time; };
+            director.FinalPresentationCueRaised += cue =>
+            {
+                if (cue.Kind == CombatFinalPresentationCueKind.WinningSkill) winningSkillAt = Time.time;
+                if (cue.Kind == CombatFinalPresentationCueKind.OutcomeHold) impactAt = Time.time;
+            };
+            Assert.That(director.BindFinalExchange(f.Orchestrator, f.Session), Is.True);
+            Assert.That(f.SubmitAllyAttack(), Is.True);
+            Assert.That(f.Orchestrator.SubmitResponse(new CombatResponseDeclaration(f.Enemy, f.EnemySkill),
+                f.Orchestrator.PendingDecisionRequest.ExchangeVersion), Is.True);
+            float deadline = Time.realtimeSinceStartup + 10f;
+            while (impactAt < 0f && Time.realtimeSinceStartup < deadline) yield return null;
+            Assert.That(impactAt, Is.GreaterThanOrEqualTo(0f));
+            Assert.That(winningSkillAt - resultHiddenAt, Is.GreaterThanOrEqualTo(.23f));
+            Assert.That(f.StateMachine.Phase, Is.EqualTo(Phase.ApplyOutcome));
+            while (f.StateMachine.Phase == Phase.ApplyOutcome && Time.realtimeSinceStartup < deadline) yield return null;
+            Assert.That(f.StateMachine.Phase, Is.EqualTo(Phase.ChainDecision));
+            Assert.That(Time.time - impactAt, Is.GreaterThanOrEqualTo(.73f));
+            Assert.That(f.Enemy.HP, Is.EqualTo(f.Enemy.MaxHP - 1));
+        }
+
+        [UnityTest]
         public IEnumerator HpNumbers_UseReceiptsDeduplicateAndStopOnUnbind()
         {
             yield return new EnterPlayMode();

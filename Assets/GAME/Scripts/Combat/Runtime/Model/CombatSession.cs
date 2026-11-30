@@ -340,9 +340,13 @@ namespace Game.Combat.Model
 
             _lastCompletedCardExchangeId = completedDeclarationId;
             CardExchangeIndex++;
+            return true;
+        }
+
+        internal void RestoreHandsForStandoff()
+        {
             foreach (CombatHandRuntime hand in _hands.Values)
                 hand.ResetForNextExchange();
-            return true;
         }
 
         private static bool OwnsSkillReference(ICombatant actor, ISkill skill)

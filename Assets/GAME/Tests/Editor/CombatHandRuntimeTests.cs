@@ -263,6 +263,9 @@ namespace Game.Tests.Combat
                 new CombatAttackDeclaration(f.Ally, f.Enemy, f.AllyNormal, initial[1]),
                 null, out _), Is.True);
             Assert.That(f.Session.TryBeginNextCardExchange(2), Is.True);
+            Assert.That(hand.Hand, Is.Empty);
+            Assert.That(hand.NormalDiscard.Count, Is.EqualTo(2));
+            f.Session.RestoreHandsForStandoff();
             Assert.That(hand.Hand.Count, Is.EqualTo(2));
             Assert.That(hand.NormalDiscard.Count, Is.Zero);
             Assert.That(Ids(hand.Hand), Is.EqualTo(initial));

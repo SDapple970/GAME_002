@@ -19,6 +19,8 @@ namespace Game.Combat.Core
 
             CombatantCombatState state = session.GetCombatState(currentAttackOwner);
             return !state.IsPanicked &&
+                   (!session.TryGetHand(currentAttackOwner, out CombatHandRuntime hand) ||
+                    hand.TryFindInHand(skill, CombatCardKind.Normal, null, out _)) &&
                    state.CanSpendMp(CombatMpCostResolver.Resolve(skill)) &&
                    HasValidTarget(session, currentAttackOwner, skill);
         }

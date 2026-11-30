@@ -541,22 +541,26 @@ namespace Game.Combat.Core
                     throw new InvalidOperationException("Production Hand/BP requires non-empty participant skill snapshots.");
                 long count = 0;
                 bool canDraw = false;
-                bool usesHand = actor.Side == Side.Allies ||
-                    session.TryGetEnemySource(actor, out EnemySourceSnapshot source) && enemyHandSources.Contains(source.SourceKey);
                 var entries = new List<CombatHandEntry>();
                 foreach (ISkill skill in actor.Skills)
                 {
                     if (skill is not SoSkill soSkill || !IsRegisteredDefinition(soSkill.Definition))
                         throw new InvalidOperationException($"Production participant {actor.Id.Value} requires registered authored skills.");
-                    if (usesHand)
+                    if (rules.TryGetValue(soSkill.Definition, out var rule))
                     {
-                        if (!rules.TryGetValue(soSkill.Definition, out var rule))
-                            throw new InvalidOperationException($"Production Hand/BP has no explicit card rule for participant {actor.Id.Value} skill {skill.Id.Value}.");
                         count += rule.Copies;
                         canDraw |= rule.Kind == CombatCardKind.Normal ? config.NormalHandCapacity > 0 : config.ClashHandCapacity > 0;
-                        if (count > int.MaxValue)
-                            throw new InvalidOperationException("Production Hand/BP card count exceeds runtime capacity.");
                     }
+                    else if (actor.Side == Side.Enemies)
+                    {
+                        // Legacy enemies lack authored card classifications; retain both existing uses.
+                        count += 2;
+                        canDraw |= config.NormalHandCapacity > 0 || config.ClashHandCapacity > 0;
+                    }
+                    else
+                        throw new InvalidOperationException($"Production Hand/BP has no explicit card rule for participant {actor.Id.Value} skill {skill.Id.Value}.");
+                    if (count > int.MaxValue)
+                        throw new InvalidOperationException("Production Hand/BP card count exceeds runtime capacity.");
                     if (!Enum.IsDefined(typeof(CombatBpEnhancementKind), soSkill.Definition.BpEnhancementKind) ||
                         soSkill.Definition.BpEnhancementPerPoint < 0 ||
                         soSkill.Definition.BpEnhancementKind != CombatBpEnhancementKind.None && soSkill.Definition.BpEnhancementPerPoint == 0)
@@ -566,16 +570,21 @@ namespace Game.Combat.Core
                     if (ultimateDefinitions.Contains(soSkill.Definition) && !ultimates.TryAdd(actor, skill))
                         throw new InvalidOperationException("Production Hand/BP permits only one configured Ultimate per participant.");
                 }
-                if (usesHand && !canDraw)
+                if (!canDraw)
                     throw new InvalidOperationException($"Production Hand/BP participant {actor.Id.Value} has no drawable cards for the configured capacities.");
-                if (usesHand) hands.Add(actor, entries);
+                hands.Add(actor, entries);
             }
             foreach (var pair in hands)
             {
                 foreach (ISkill skill in pair.Key.Skills)
                 {
-                    var rule = rules[((SoSkill)skill).Definition];
-                    for (int copy = 0; copy < rule.Copies; copy++) pair.Value.Add(new CombatHandEntry(skill, rule.Kind));
+                    if (rules.TryGetValue(((SoSkill)skill).Definition, out var rule))
+                        for (int copy = 0; copy < rule.Copies; copy++) pair.Value.Add(new CombatHandEntry(skill, rule.Kind));
+                    else
+                    {
+                        pair.Value.Add(new CombatHandEntry(skill, CombatCardKind.Normal));
+                        pair.Value.Add(new CombatHandEntry(skill, CombatCardKind.Clash));
+                    }
                 }
             }
             for (int i = 0; i < actors.Count; i++)

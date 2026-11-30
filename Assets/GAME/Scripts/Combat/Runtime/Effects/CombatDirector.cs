@@ -29,6 +29,11 @@ namespace Game.Combat.Effects
         [SerializeField, Min(0f)] private float clashRepeatHoldSeconds = 0.35f;
         [SerializeField, Min(0f)] private float clashResultSeconds = 0.3f;
 
+        [Header("FinalExchange Action Timing")]
+        [SerializeField, Min(0f)] private float clashAttackPreparationSeconds = 0.25f;
+        [SerializeField, Min(0f)] private float impactHoldSeconds = 0.4f;
+        [SerializeField, Min(0f)] private float nextActionIntervalSeconds = 0.35f;
+
         [Header("FinalExchange Presentation")]
         [SerializeField, Range(0.05f, 1f)] private float fallbackChainDecisionSlowScale = 0.25f;
 
@@ -465,6 +470,8 @@ namespace Game.Combat.Effects
 
             if (winner != null)
             {
+                yield return WaitClashTiming(clashAttackPreparationSeconds);
+                if (!IsCurrentClashRound(bindingId, request)) yield break;
                 PlayFinalClashAction(attackerWon
                         ? CombatFinalPresentationCueKind.AttackAction
                         : CombatFinalPresentationCueKind.ResponseAction,
@@ -559,6 +566,12 @@ namespace Game.Combat.Effects
             ICombatant primaryTarget = GetPrimaryFinalTarget(request);
             GameObject actorObject = GetFieldObject(actor);
 
+            if (request.HasClash && actor != null && skill != null)
+            {
+                yield return WaitClashTiming(clashAttackPreparationSeconds);
+                if (!IsActiveFinalOutcome(bindingId, request)) yield break;
+            }
+
             if (request.HasClash && !request.IsClashSeries)
             {
                 CombatAttackDeclaration attack = request.AttackDeclaration;
@@ -611,8 +624,9 @@ namespace Game.Combat.Effects
                 primaryTarget,
                 skill);
 
-            // Presentation placeholder timing — Content Tuning Pending.
-            yield return new WaitForSeconds(Mathf.Max(0f, fallbackActionDelay));
+            yield return WaitClashTiming(impactHoldSeconds);
+            if (!IsActiveFinalOutcome(bindingId, request)) yield break;
+            yield return WaitClashTiming(nextActionIntervalSeconds);
             CompleteFinalOutcome(bindingId, request);
         }
 

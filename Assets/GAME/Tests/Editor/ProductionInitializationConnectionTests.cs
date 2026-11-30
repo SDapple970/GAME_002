@@ -174,6 +174,7 @@ namespace Game.Tests.Integration
             Assert.That(File.Exists(SaveLoadService.Instance.PrimarySavePath), Is.False);
             yield return ContactAndFinish(Anand, 2, 3);
             AssertCharacter(Anand, new[] { Basic, Zorn }, 1, 0);
+            yield return VerifySecondStandoffInProduction();
             yield return ContactAndFinish(Anand, 2, 3, CombatEndReason.Victory, true);
             Assert.That(File.Exists(SaveLoadService.Instance.PrimarySavePath), Is.False);
             yield return new ExitPlayMode();
@@ -621,6 +622,106 @@ namespace Game.Tests.Integration
                 entry.OnCombatEnded -= observe;
                 director.FinalPresentationCueRaised -= observeCue;
             }
+        }
+
+        private IEnumerator VerifySecondStandoffInProduction()
+        {
+            var entry = Object.FindFirstObjectByType<CombatEntryPoint>();
+            var group = Group();
+            foreach (var patrol in group.GetComponentsInChildren<Game.Enemies.FieldEnemyPatrolAI2D>()) patrol.enabled = false;
+            Teleport(group.GetComponentInChildren<CombatEncounterTrigger2D>().GetComponent<Collider2D>().bounds.center);
+            yield return Wait(() => entry.ActiveSession != null, "second Standoff contact entry");
+            var session = entry.ActiveSession;
+            var flow = entry.FlowOrchestrator;
+            var ally = session.Allies.Single();
+            var enemy = session.Enemies[0];
+            Assert.That(session.TryGetHand(enemy, out var enemyHand), Is.True);
+            // Provide the authored MP maximum so this scenario isolates card exhaustion from MP exhaustion.
+            session.GetCombatState(enemy).RestoreMp(1);
+            int initialEnemyCards = enemyHand.Hand.Count;
+            Debug.Log($"[CombatCardEvidence] start enemy={enemy.Id.Value} hand={initialEnemyCards} " +
+                $"normal={enemyHand.Hand.Count(card => card.Kind == CombatCardKind.Normal)} " +
+                $"clash={enemyHand.Hand.Count(card => card.Kind == CombatCardKind.Clash)}");
+            float deadline = Time.realtimeSinceStartup + 45f;
+            Game.Combat.UI.CombatUITransientPresentation banner = null;
+            string lastBoundary = null;
+            var observedOutcomes = new System.Collections.Generic.Dictionary<int, CombatOutcomePresentationRequest>();
+            while (entry.ActiveSession == session && Time.realtimeSinceStartup < deadline)
+            {
+                var outcome = flow.PendingOutcomePresentationRequest;
+                int declarationId = session.ExchangeState.DeclarationId;
+                if (outcome?.ExecutionResult != null && !observedOutcomes.ContainsKey(declarationId))
+                {
+                    observedOutcomes.Add(declarationId, outcome);
+                    var remainingNormal = enemyHand.Hand.Where(card => card.Kind == CombatCardKind.Normal).ToArray();
+                    int enemyMp = session.GetCombatState(enemy).CurrentMp;
+                    string continuation = remainingNormal.Length == 0 ? "no_attack_cards" :
+                        remainingNormal.All(card => CombatMpCostResolver.Resolve(card.Skill) > enemyMp)
+                            ? "insufficient_mp" : "available";
+                    Debug.Log($"[CombatCardEvidence] exchange={session.CardExchangeIndex} declaration={declarationId} " +
+                        $"enemyRemaining={enemyHand.Hand.Count} discarded=" +
+                        string.Join(",", enemyHand.NormalDiscard.Select(card => card.RuntimeId)) +
+                        $" remainingNormal={remainingNormal.Length} mp={enemyMp} continuation={continuation}");
+                    foreach (var targetResult in outcome.ExecutionResult.TargetResults)
+                        Debug.Log($"[CombatActionEvidence] exchange={session.CardExchangeIndex} declaration={declarationId} " +
+                            $"actor={outcome.ExecutionResult.Actor.Id.Value} target={targetResult.Target.Id.Value} " +
+                            $"skill={outcome.ExecutionResult.Skill.Id.Value} bp={outcome.AttackDeclaration.BpInvestment} " +
+                            $"damageAttempts={targetResult.DamageAttempts} damage={targetResult.DamageApplied} " +
+                            $"hp={targetResult.HpBefore}->{targetResult.HpAfter}");
+                }
+                string boundary = $"exchange={session.CardExchangeIndex} phase={entry.ActiveStateMachine.Phase} " +
+                    $"version={session.ExchangeState.Version} allyHp={ally.HP} enemyHp={session.Enemies[0].HP} " +
+                    $"decision={flow.PendingDecisionRequest?.Kind}";
+                if (lastBoundary != boundary) { Debug.Log("[Standoff2Verification] " + boundary); lastBoundary = boundary; }
+                banner = Object.FindObjectsByType<Game.Combat.UI.CombatUITransientPresentation>(FindObjectsSortMode.None)
+                    .FirstOrDefault(view => session.CardExchangeIndex > 1 && view.name == "StandoffPresentation" &&
+                        view.GetComponentInChildren<Text>()?.text.Contains("#" + session.CardExchangeIndex) == true);
+                if (banner != null) break;
+                var request = flow.PendingDecisionRequest;
+                if (request?.Kind == CombatExchangeDecisionKind.Response) flow.SubmitNoResponse(request);
+                else if (request?.Kind == CombatExchangeDecisionKind.ClashResponse) flow.SubmitClashSeriesNoResponse(request);
+                else if (entry.ActiveStateMachine.Phase == Phase.ChainDecision) flow.EndChain(session.ExchangeState.Version);
+                else if (request?.Kind == CombatExchangeDecisionKind.Attack && request.ActingSide == Side.Allies &&
+                         session.TryGetHand(ally, out var hand))
+                {
+                    var card = hand.Hand.FirstOrDefault(value => value.Kind == CombatCardKind.Normal);
+                    var target = session.Enemies.FirstOrDefault(enemy => enemy.HP > 0);
+                    if (card != null && target != null)
+                        flow.SubmitAttackDeclaration(new CombatAttackDeclaration(ally, target, card.Skill, card.RuntimeId), session.ExchangeState.Version);
+                }
+                yield return null;
+            }
+            Assert.That(banner, Is.Not.Null, "A second Standoff must follow a real completed exchange. Last: " + lastBoundary);
+            int standoffIndex = session.CardExchangeIndex;
+            Assert.That(standoffIndex, Is.GreaterThan(1));
+            Assert.That(enemyHand.Hand.Count, Is.EqualTo(initialEnemyCards), "The next Standoff restores the existing fixed hand.");
+            Debug.Log($"[CombatCardEvidence] nextStandoff={standoffIndex} actions={observedOutcomes.Count} " +
+                $"enemyHand={enemyHand.Hand.Count} priorBoundary={lastBoundary}");
+            Assert.That(observedOutcomes.Count, Is.GreaterThanOrEqualTo(2), "Observe the actual card-limited chain before the next Standoff.");
+            foreach (var outcome in observedOutcomes.Values)
+            {
+                Assert.That(outcome.AttackDeclaration.BpInvestment, Is.Zero);
+                Assert.That(outcome.ExecutionResult.TargetResults.Count, Is.EqualTo(1));
+                var receipt = outcome.ExecutionResult.TargetResults[0];
+                Assert.That(receipt.DamageAttempts, Is.EqualTo(1), "The unenhanced attack schedules one damage attempt.");
+                Assert.That(receipt.DamageApplied, Is.EqualTo(receipt.HpBefore - receipt.HpAfter));
+            }
+            var binder = Object.FindFirstObjectByType<Game.Combat.UI.FinalCombatUIBinder>();
+            Assert.That(binder.GetComponent<CanvasGroup>().alpha, Is.Zero);
+            Assert.That(flow.PendingDecisionRequest, Is.Null);
+            yield return new WaitForSecondsRealtime(.25f);
+            yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("ProductionNextStandoff_2D5B");
+            yield return new WaitForSecondsRealtime(1.5f);
+            Assert.That(binder.GetComponent<CanvasGroup>().alpha, Is.EqualTo(1f));
+            Assert.That(binder.transform.Find("ExchangeMedallion/ExchangeNumber").GetComponent<Text>().text, Is.EqualTo(standoffIndex.ToString()));
+            yield return Game.Tests.UI.CombatReferenceGameViewEvidence.Capture("ProductionNextStandoffRestored_2D5B");
+            Assert.That(flow.TerminateExplicit(CombatEndReason.Abort, session.ExchangeState.Version), Is.True);
+            yield return Wait(() => entry.ActiveSession == null && GameStateMachine.Instance.Current == GameState.Reward, "second Standoff abort");
+            var panel = Object.FindFirstObjectByType<RewardUIPanel>();
+            ButtonOf(panel, "closeButton").onClick.Invoke();
+            Teleport(_safePosition);
+            yield return Wait(() => GameStateMachine.Instance.Current == GameState.Exploration, "second Standoff exploration");
+            yield return new WaitForFixedUpdate();
         }
 
         private static bool ConfirmAuthoredCardThroughUi(CombatExchangeDecisionKind kind, ICombatant ally)

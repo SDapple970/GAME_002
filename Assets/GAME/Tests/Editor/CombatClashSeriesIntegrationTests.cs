@@ -120,6 +120,8 @@ namespace Game.Tests.Combat
             f.Session.NotifyCardCommitted(f.Ally, second);
             Assert.That(PrivateField<HashSet<long>>(binder, "_shownCommittedCards").Count, Is.EqualTo(1));
             Assert.That(f.Session.TryBeginNextCardExchange(1), Is.True);
+            Assert.That(hand.Hand.Count, Is.EqualTo(1), "The next exchange does not refill a chain.");
+            f.Session.RestoreHandsForStandoff();
             Assert.That(hand.Hand[1].RuntimeId, Is.EqualTo(second.RuntimeId));
             binder.Unbind();
             Assert.That(PrivateField<string>(binder, "_cardCommitFeedback"), Is.Null);
@@ -383,6 +385,74 @@ namespace Game.Tests.Combat
             Assert.That(f.Enemy.HP, Is.EqualTo(9));
             Assert.That(f.Flow.EndChain(f.Session.ExchangeState.Version), Is.True);
             Assert.That(f.State.Phase, Is.EqualTo(Phase.Standoff));
+        }
+
+        [Test]
+        public void DefeatedTarget_EndsChainEvenWhenOtherEnemiesRemain()
+        {
+            Fixture f = CreateFixture(2, 2);
+            TestCombatant reserve = new TestCombatant(3, Side.Enemies);
+            reserve.AddSkill(new TestSkill(99, 1));
+            f.Session.Enemies.Add(reserve);
+            f.Session.InitializeCombatStates(f.Session.RuntimeConfig);
+            f.Session.GetCombatState(reserve);
+            f.Session.GetCombatState(f.Enemy);
+            f.Enemy.ApplyDamage(9);
+            Assert.That(f.Session.TryEnableHandValidation(f.Ally, new[]
+            {
+                new CombatHandEntry(f.AllySkills[0], CombatCardKind.Normal),
+                new CombatHandEntry(f.AllySkills[0], CombatCardKind.Normal)
+            }, 2, 0, 23), Is.True);
+            CombatOutcomePresentationRequest outcome = null;
+            f.Flow.ApproachPresentationRequested += request => request.TryComplete();
+            f.Flow.OutcomePresentationRequested += request => outcome = request;
+            Assert.That(f.Flow.SubmitAttackDeclaration(new CombatAttackDeclaration(f.Ally, f.Enemy,
+                f.AllySkills[0]), f.Session.ExchangeState.Version), Is.True);
+            Assert.That(f.Flow.SubmitNoResponse(f.Flow.PendingDecisionRequest), Is.True);
+            Assert.That(f.Enemy.HP, Is.Zero);
+            Assert.That(reserve.HP, Is.EqualTo(10));
+            Assert.That(outcome.TryComplete(), Is.True);
+            Assert.That(f.State.Phase, Is.EqualTo(Phase.Standoff));
+            Assert.That(f.Session.CardExchangeIndex, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Chain_ConsumesOnlyHeldCardsAndRefillsAtStandoff()
+        {
+            Fixture f = CreateFixture(2, 2);
+            Assert.That(f.Session.TryEnableHandValidation(f.Ally, new[]
+            {
+                new CombatHandEntry(f.AllySkills[0], CombatCardKind.Normal),
+                new CombatHandEntry(f.AllySkills[0], CombatCardKind.Normal)
+            }, 2, 0, 23), Is.True);
+            f.Session.TryGetHand(f.Ally, out CombatHandRuntime hand);
+            long first = hand.Hand[0].RuntimeId, second = hand.Hand[1].RuntimeId;
+            var outcomes = new List<CombatOutcomePresentationRequest>();
+            f.Flow.ApproachPresentationRequested += request => request.TryComplete();
+            f.Flow.OutcomePresentationRequested += request => outcomes.Add(request);
+            Assert.That(f.Flow.SubmitAttackDeclaration(new CombatAttackDeclaration(f.Ally, f.Enemy,
+                f.AllySkills[0], first), f.Session.ExchangeState.Version), Is.True);
+            Assert.That(f.Flow.SubmitNoResponse(f.Flow.PendingDecisionRequest), Is.True);
+            Assert.That(outcomes.Count, Is.EqualTo(1));
+            Assert.That(hand.NormalDiscard.Count, Is.EqualTo(1));
+            Assert.That(outcomes[0].TryComplete(), Is.True);
+            Assert.That(f.State.Phase, Is.EqualTo(Phase.ChainDecision));
+            Assert.That(hand.Hand.Count, Is.EqualTo(1));
+            Assert.That(hand.Hand[0].RuntimeId, Is.EqualTo(second));
+            Assert.That(f.Flow.ContinueChain(f.Session.ExchangeState.Version), Is.True);
+            Assert.That(f.Flow.SubmitAttackDeclaration(new CombatAttackDeclaration(f.Ally, f.Enemy,
+                f.AllySkills[0], first), f.Session.ExchangeState.Version), Is.False);
+            Assert.That(f.Flow.SubmitAttackDeclaration(new CombatAttackDeclaration(f.Ally, f.Enemy,
+                f.AllySkills[0], second), f.Session.ExchangeState.Version), Is.True);
+            Assert.That(f.Flow.SubmitNoResponse(f.Flow.PendingDecisionRequest), Is.True);
+            Assert.That(outcomes.Count, Is.EqualTo(2));
+            Assert.That(hand.Hand, Is.Empty);
+            Assert.That(hand.NormalDiscard.Count, Is.EqualTo(2));
+            Assert.That(outcomes[1].TryComplete(), Is.True);
+            Assert.That(f.State.Phase, Is.EqualTo(Phase.Standoff));
+            Assert.That(hand.Hand.Count, Is.EqualTo(2));
+            Assert.That(hand.NormalDiscard, Is.Empty);
+            Assert.That(f.Enemy.HP, Is.EqualTo(8));
         }
 
         [Test]

@@ -53,7 +53,7 @@ namespace Game.Combat.Core
             for (int skillIndex = 0; skillIndex < responder.Skills.Count; skillIndex++)
             {
                 ISkill skill = responder.Skills[skillIndex];
-                if (!CanAfford(session, responder, skill))
+                if (!CanAfford(session, responder, skill, CombatCardKind.Clash))
                     continue;
 
                 CombatResponseDeclaration candidate = new CombatResponseDeclaration(responder, skill);
@@ -93,12 +93,13 @@ namespace Game.Combat.Core
             return null;
         }
 
-        private static bool CanAfford(CombatSession session, ICombatant actor, ISkill skill)
+        private static bool CanAfford(CombatSession session, ICombatant actor, ISkill skill,
+            CombatCardKind kind = CombatCardKind.Normal)
         {
             return session != null && actor != null && skill != null &&
                    session.TryGetCombatState(actor, out CombatantCombatState state) &&
                    (!session.TryGetHand(actor, out CombatHandRuntime hand) ||
-                    hand.TryFindInHand(skill, CombatCardKind.Normal, null, out _)) &&
+                    hand.TryFindInHand(skill, kind, null, out _)) &&
                    state.CanSpendMp(CombatMpCostResolver.Resolve(skill));
         }
 

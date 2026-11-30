@@ -104,7 +104,9 @@ namespace Game.Tests.Integration
             _skills.TryUnequip("playtest.fixture.hero.0", _normal.PersistentKey);
             session.TryGetHand(session.Allies[0], out var first);
             AssertHand(first, 2, 3); // Equipment edits never mutate the already captured combat snapshot.
-            Assert.That(session.TryGetHand(session.Enemies[0], out _), Is.False);
+            Assert.That(session.TryGetHand(session.Enemies[0], out var enemyHand), Is.True);
+            Assert.That(hands.Add(enemyHand), Is.True);
+            foreach (var card in enemyHand.DeckSnapshot) Assert.That(ids.Add(card.RuntimeId), Is.True);
             Assert.That(new ConditionalFinalCombatEnemyDecisionPolicy().TryCreateAttack(session, session.Enemies[0], out _), Is.True);
         }
 
@@ -220,6 +222,7 @@ namespace Game.Tests.Integration
                 Assert.That(session.TryRecordCompletedAttackCycle(Side.Allies, stage, true), Is.True);
                 Assert.That(session.TryRecordCompletedAttackCycle(Side.Enemies, stage, true), Is.True);
                 Assert.That(session.TryBeginNextCardExchange(stage), Is.True);
+                session.RestoreHandsForStandoff(); // This fixture advances distinct Standoffs for each gauge spend.
             }
             session.GetCombatState(actor).RestoreMp(1);
             var request = _flow.PendingDecisionRequest; int hp = target.HP;

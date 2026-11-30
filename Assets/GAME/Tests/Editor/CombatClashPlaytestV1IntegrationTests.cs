@@ -97,7 +97,7 @@ namespace Game.Tests.Integration
             SetAllyPower(invest ? 2 : 3); // +1 configured BP power yields a difference of one in every invested round.
             Start();
             var session = _entry.ActiveSession; var actor = session.Allies[0]; var enemy = session.Enemies[0];
-            Assert.That(session.TryGetHand(enemy, out _), Is.EqualTo(enemyHand));
+            Assert.That(session.TryGetHand(enemy, out _), Is.True);
             if (invest) PrimeBp();
             Begin(invest ? 1 : 0);
             var series = session.ExchangeState.ClashSeries;
@@ -127,12 +127,13 @@ namespace Game.Tests.Integration
             Assert.That(session.GetCombatState(enemy).CurrentPosture, Is.GreaterThan(0));
             session.TryGetHand(actor, out var hand);
             Assert.That(hand.NormalDiscard.Count, Is.EqualTo(1)); Assert.That(hand.ClashDiscard.Count, Is.EqualTo(2));
-            if (enemyHand) { session.TryGetHand(enemy, out var eh); Assert.That(eh.ClashDiscard.Count, Is.EqualTo(3)); }
+            session.TryGetHand(enemy, out var eh); Assert.That(eh.ClashDiscard.Count, Is.EqualTo(3));
             Assert.That(session.BpRuntime.ApprovedSpends.Count, Is.EqualTo(invest ? 3 : 0));
             foreach (var receipt in session.BpRuntime.ApprovedSpends) Assert.That(session.UltimateRuntime.TryAcceptApprovedSpend(receipt), Is.False);
             Assert.That(_entry.ActiveStateMachine.TryExecutePreparedSkill(session.ExchangeState.Version), Is.False);
             Assert.That(_outcome.TryComplete(), Is.True); Assert.That(_outcome.TryComplete(), Is.False);
-            Assert.That(_entry.ActiveStateMachine.Phase, Is.EqualTo(Phase.ChainDecision));
+            Assert.That(_entry.ActiveStateMachine.Phase, Is.EqualTo(Phase.Standoff),
+                "The attacker cannot continue when its MP is exhausted.");
             Assert.That(enemy.HP, Is.EqualTo(9)); Assert.That(applied.StackCount, Is.EqualTo(1));
             Assert.That(session.BpRuntime.RoundCycleCount, Is.EqualTo(invest ? 6 : 0), "Three Clash rounds never create BP RoundCycles.");
         }
@@ -277,7 +278,7 @@ namespace Game.Tests.Integration
         }
 
         [UnityTest]
-        public IEnumerator ActualPlayMode_ProductionStartupAndDirector_RunThreeRoundsToChain()
+        public IEnumerator ActualPlayMode_ProductionStartupAndDirector_RunThreeRoundsToNextStandoff()
         {
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             yield return new EnterPlayMode();
@@ -286,10 +287,12 @@ namespace Game.Tests.Integration
                 float fixedStep = Time.fixedDeltaTime;
                 Prepare(3, manualPresentation: false); Start(); var session = _entry.ActiveSession;
                 Declare(); int submitted = 0;
+                CombatClashSeriesState observedSeries = null;
                 // Batch mode may execute hundreds of frames before a timed presentation completes.
                 float deadline = Time.realtimeSinceStartup + 10f;
-                while (Time.realtimeSinceStartup < deadline && _entry.ActiveStateMachine.Phase != Phase.ChainDecision)
+                while (Time.realtimeSinceStartup < deadline && session.CardExchangeIndex == 1)
                 {
+                    observedSeries ??= session.ExchangeState.ClashSeries;
                     var request = _flow.PendingDecisionRequest;
                     if (request?.Kind == CombatExchangeDecisionKind.ClashAttack)
                     {
@@ -299,8 +302,9 @@ namespace Game.Tests.Integration
                     yield return null;
                 }
                 Assert.That(submitted, Is.EqualTo(2));
-                Assert.That(_entry.ActiveStateMachine.Phase, Is.EqualTo(Phase.ChainDecision));
-                Assert.That(session.ExchangeState.ClashSeries.ComparisonCount, Is.EqualTo(3));
+                Assert.That(session.CardExchangeIndex, Is.EqualTo(2));
+                Assert.That(observedSeries, Is.Not.Null);
+                Assert.That(observedSeries.ComparisonCount, Is.EqualTo(3));
                 Assert.That(session.Enemies[0].HP, Is.EqualTo(9));
                 Assert.That(session.GetCombatState(session.Enemies[0]).CurrentMental, Is.EqualTo(85));
                 _entry.ActiveStateMachine.ForceExit(CombatEndReason.Abort); yield return null;

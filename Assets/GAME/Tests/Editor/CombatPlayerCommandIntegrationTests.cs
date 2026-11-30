@@ -201,6 +201,35 @@ namespace Game.Tests.Editor
         }
 
         [Test]
+        public void CardExhaustion_PreservesEligibleHandoffWithRemainingCard()
+        {
+            Fixture fixture = CreateFixture(allyPower: 3, enemyPower: 1);
+            fixture.Session.RegisterAllyCharacter(fixture.Ally, "leader");
+            fixture.Session.RegisterAllyCharacter(fixture.AllyTwo, "companion");
+            fixture.Session.EnableHandoffEligibilityLedger();
+            Assert.That(fixture.Session.TryEnableHandValidation(fixture.Ally,
+                new[] { new CombatHandEntry(fixture.AllySkill, CombatCardKind.Normal) }, 1, 0, 41), Is.True);
+            Assert.That(fixture.Session.TryEnableHandValidation(fixture.AllyTwo,
+                new[] { new CombatHandEntry(fixture.AllyTwoSkill, CombatCardKind.Normal) }, 1, 0, 42), Is.True);
+            Assert.That(fixture.Session.TryEnableBpValidation(new CombatBpValidationConfig(3, 2, 3)), Is.True);
+            Assert.That(fixture.Session.TrySetInitialBpForValidation(fixture.AllyTwo, 1), Is.True);
+            fixture.Session.BpRuntime.CommitInvestment(fixture.AllyTwo, 1);
+            Assert.That(fixture.Session.IsHandoffEligible(fixture.AllyTwo), Is.True);
+            FinalCombatPlayerCommandController controller = new FinalCombatPlayerCommandController(
+                new AllowOnlyActorProvider(fixture.AllyTwo));
+            DrivePlayerNoResponseToChain(fixture, controller);
+            Assert.That(fixture.Session.TryGetHand(fixture.Ally, out var ownerHand), Is.True);
+            Assert.That(ownerHand.Hand, Is.Empty);
+            Assert.That(controller.ViewState.CanContinue, Is.False);
+            Assert.That(controller.ViewState.HandoffCandidates, Does.Contain(fixture.AllyTwo));
+            Assert.That(controller.SelectHandoffTarget(fixture.AllyTwo), Is.True);
+            Assert.That(controller.SelectHandoffSkill(fixture.AllyTwoSkill), Is.True);
+            Assert.That(controller.ConfirmHandoff(), Is.True);
+            Assert.That(controller.ViewState.ActingActor, Is.SameAs(fixture.AllyTwo));
+            Assert.That(controller.ViewState.DecisionKind, Is.EqualTo(CombatExchangeDecisionKind.Attack));
+        }
+
+        [Test]
         public void HandoffLedger_RecordsOnlyActualEnemyKillByMappedCharacter()
         {
             Fixture fixture = CreateFixture();

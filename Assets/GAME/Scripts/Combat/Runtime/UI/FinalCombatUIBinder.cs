@@ -1705,7 +1705,7 @@ namespace Game.Combat.UI
             if (!_clashResultHidden && !string.IsNullOrEmpty(_lastClashFeedback) && phase != Phase.ExitCombat)
                 details += $"\n{_lastClashFeedback}";
             if (_showExchangeFeedback && phase != Phase.ExitCombat && _session.HasHandValidation)
-                details += $"\n{_displayedExchangeIndex}합 시작 · 기존 카드 사용 상태 초기화";
+                details += $"\n{_displayedExchangeIndex}합 시작";
             if (phase == Phase.Clash && series != null)
             {
                 details += $"\n강인도 {series.AttackerDurability} : {series.ResponderDurability}";
@@ -2005,7 +2005,7 @@ namespace Game.Combat.UI
 
             string used = FormatUsedCards(hand.NormalDiscard, hand.ClashDiscard);
             return $"미사용 일반 {normalCount} / 합 {clashCount} · " +
-                $"이번 합 사용 {hand.NormalDiscard.Count + hand.ClashDiscard.Count}" +
+                $"이번 대치 사용 {hand.NormalDiscard.Count + hand.ClashDiscard.Count}" +
                 (used.Length > 0 ? $" ({used})" : string.Empty);
         }
 

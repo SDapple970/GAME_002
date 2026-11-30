@@ -44,7 +44,7 @@ namespace Game.Combat.Data
         [SerializeField, Min(0)] private int bpRoundCyclesPerGain;
         [SerializeField, Min(0)] private int bpMaximumInvestment;
         [SerializeField] private SkillDefinitionSO[] ultimateSkills = System.Array.Empty<SkillDefinitionSO>();
-        [Tooltip("Only enemies with one of these authored source keys use a hand. Empty means no enemy hands.")]
+        [Tooltip("Legacy enemy source keys retained for serialized compatibility. All Production enemies now use hands.")]
         [SerializeField] private string[] enemyHandSourceKeys = System.Array.Empty<string>();
 
         [Header("Production Clash (required when Production Hand / BP is enabled)")]

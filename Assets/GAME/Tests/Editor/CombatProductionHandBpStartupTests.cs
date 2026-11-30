@@ -410,7 +410,7 @@ namespace Game.Tests.Integration
         }
 
         [Test]
-        public void EnemyHand_IsPerAuthoredSource_OrdinaryEnemyNeedsNoCardRule()
+        public void EnemyHand_UsesAuthoredRulesOrFallbackForOrdinaryEnemy()
         {
             var otherSkill = Track(ScriptableObject.CreateInstance<SkillDefinitionSO>()); otherSkill.skillId = 22;
             var data = new SerializedObject(otherSkill); data.FindProperty("persistentKey").stringValue = "b2d.enemy.skill";
@@ -422,7 +422,9 @@ namespace Game.Tests.Integration
             Assert.That(_entry.StartCombat(request), Is.True);
             var session = _entry.ActiveSession;
             Assert.That(session.TryGetHand(session.Enemies[0], out var hand), Is.True);
-            Assert.That(session.TryGetHand(session.Enemies[1], out _), Is.False);
+            Assert.That(session.TryGetHand(session.Enemies[1], out var ordinaryHand), Is.True);
+            Assert.That(ordinaryHand.DeckSnapshot.Count(card => card.Kind == CombatCardKind.Normal), Is.EqualTo(1));
+            Assert.That(ordinaryHand.DeckSnapshot.Count(card => card.Kind == CombatCardKind.Clash), Is.EqualTo(1));
             var policy = new ConditionalFinalCombatEnemyDecisionPolicy();
             Assert.That(policy.TryCreateAttack(session, session.Enemies[0], out var cardAttack), Is.True);
             Assert.That(hand.TryFindInHand(cardAttack.Skill, CombatCardKind.Normal, null, out _), Is.True);
@@ -433,16 +435,17 @@ namespace Game.Tests.Integration
         }
 
         [Test]
-        public void EmptyEnemyOptIn_DefaultUsesAuthoredSkills_AndDoesNotReadPlayerHand()
+        public void EmptyEnemyOptIn_StillCreatesIndependentEnemyHand()
         {
             var config = new SerializedObject(_config); config.FindProperty("enemyHandSourceKeys").arraySize = 0;
             config.ApplyModifiedPropertiesWithoutUndo();
             Assert.That(_entry.StartCombat(Request(1, StartReason.PlayerFirstHit)), Is.True);
             var session = _entry.ActiveSession; var enemy = session.Enemies[0];
-            Assert.That(session.TryGetHand(enemy, out _), Is.False);
+            Assert.That(session.TryGetHand(enemy, out var enemyHand), Is.True);
             Assert.That(new ConditionalFinalCombatEnemyDecisionPolicy().TryCreateAttack(session, enemy, out var attack), Is.True);
             Assert.That(attack.Skill, Is.SameAs(enemy.Skills[0]));
             Assert.That(session.TryGetHand(session.Allies[0], out _), Is.True);
+            Assert.That(enemyHand.Hand, Is.Not.Empty);
         }
 
         [Test]
@@ -557,14 +560,17 @@ namespace Game.Tests.Integration
             config.FindProperty("clashResponderDurability").intValue = 8;
             config.FindProperty("clashMaxComparisons").intValue = 2;
             config.FindProperty("clashDecisionDurationSeconds").floatValue = 0.5f;
+            config.FindProperty("clashHandCapacity").intValue = 2;
             var rules = config.FindProperty("handCardRules"); rules.arraySize = 2;
             var rule = rules.GetArrayElementAtIndex(1);
             rule.FindPropertyRelative("skill").objectReferenceValue = clashSkill;
             rule.FindPropertyRelative("kind").intValue = (int)CombatCardKind.Clash;
-            rule.FindPropertyRelative("copies").intValue = 1;
+            rule.FindPropertyRelative("copies").intValue = 2;
             config.ApplyModifiedPropertiesWithoutUndo();
             int debugEvents = 0; _flow.ClashSeriesValidationEnabled += () => debugEvents++;
-            Assert.That(_entry.StartCombat(Request(1, StartReason.PlayerFirstHit)), Is.True);
+            var request = Request(1, StartReason.PlayerFirstHit);
+            Set(request.EnemyFieldObjects[0].GetComponent<CombatSkillLoadoutComponent>(), "skillIds", new[] { 21, 22 });
+            Assert.That(_entry.StartCombat(request), Is.True);
             _entry.GetComponent<CombatDirector>().UnbindFinalExchange();
             var session = _entry.ActiveSession; var actor = session.Allies[0];
             CombatApproachPresentationRequest approach = null;

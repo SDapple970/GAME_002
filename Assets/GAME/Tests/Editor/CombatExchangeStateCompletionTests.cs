@@ -190,7 +190,7 @@ namespace Game.Tests.Combat
         }
 
         [Test]
-        public void FinalizedExchangeRestoresOnlySelectedCardOnceBeforeChain()
+        public void FinalizedExchangeKeepsCardConsumedUntilStandoff()
         {
             Fixture fixture = CreateStartedFixture();
             Assert.That(fixture.Session.TryEnableHandValidation(fixture.Ally, new[]
@@ -208,12 +208,14 @@ namespace Game.Tests.Combat
             int mp = fixture.Session.GetCombatState(fixture.Ally).CurrentMp;
             Assert.That(fixture.StateMachine.TryFinalizeApplyOutcome(new FinalCombatTerminalPolicy(), version), Is.True);
             Assert.That(fixture.Session.CardExchangeIndex, Is.EqualTo(2));
-            Assert.That(hand.Hand.Count, Is.EqualTo(1));
-            Assert.That(hand.Hand[0].RuntimeId, Is.EqualTo(cardId));
+            Assert.That(hand.Hand, Is.Empty);
+            Assert.That(hand.NormalDiscard[0].RuntimeId, Is.EqualTo(cardId));
             Assert.That(hand.NormalDrawCount, Is.EqualTo(1));
             Assert.That(fixture.Session.GetCombatState(fixture.Ally).CurrentMp, Is.EqualTo(mp));
             Assert.That(fixture.StateMachine.TryFinalizeApplyOutcome(new FinalCombatTerminalPolicy(), version), Is.False);
             Assert.That(fixture.Session.CardExchangeIndex, Is.EqualTo(2));
+            Assert.That(fixture.StateMachine.TryEndChain(fixture.Exchange.Version), Is.True);
+            Assert.That(hand.Hand[0].RuntimeId, Is.EqualTo(cardId));
         }
 
         [Test]

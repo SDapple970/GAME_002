@@ -853,6 +853,28 @@ namespace Game.Combat.Core
             return false;
         }
 
+        private bool HasEligibleCardHandoff(ICombatant owner, int handoffCount)
+        {
+            if (owner?.Side != Side.Allies || _session == null) return false;
+            foreach (ICombatant candidate in _session.Allies)
+            {
+                if (!_session.IsHandoffEligible(candidate) || candidate?.Skills == null) continue;
+                foreach (ISkill skill in candidate.Skills)
+                    if (CombatHandoffPolicy.TryAuthorize(_session, owner, candidate, skill,
+                        handoffCount, true, out _)) return true;
+            }
+            return false;
+        }
+
+        private bool HasDefeatedOutcomeTarget(CombatSkillExecutionResult result)
+        {
+            if (result?.TargetResults == null) return false;
+            foreach (CombatSkillTargetResult target in result.TargetResults)
+                if (target?.Target != null && !CombatDeclarationPolicy.IsLivingMember(_session, target.Target))
+                    return true;
+            return false;
+        }
+
         public bool EndChain(int expectedExchangeVersion)
         {
             if (IsAllOutSelection && (GameStateMachine.Instance?.Is(GameState.Paused) == true ||
@@ -1095,6 +1117,16 @@ namespace Game.Combat.Core
                         RaiseChainDecisionAccepted();
                         return true;
                     }
+                    if (!exchange.IsAllOutCandidate && exchange.IsChainActive &&
+                        (exchange.CurrentAttackActor == null ||
+                         !CombatDeclarationPolicy.IsLivingMember(_session, exchange.CurrentAttackActor) ||
+                         HasDefeatedOutcomeTarget(exchange.CurrentExecutionResult)))
+                        return EndChain(exchange.Version);
+                    if (!exchange.IsAllOutCandidate &&
+                        _session.TryGetHand(exchange.CurrentAttackActor, out _) &&
+                        !HasAnyNormalCard(exchange.CurrentAttackActor) &&
+                        !HasEligibleCardHandoff(exchange.CurrentAttackActor, exchange.HandoffCount))
+                        return EndChain(exchange.Version);
                     PublishDecisionRequest(
                         CombatExchangeDecisionKind.Chain,
                         exchange.IsAllOutCandidate ? Side.Allies : exchange.CurrentAttackSide,

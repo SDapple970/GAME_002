@@ -284,8 +284,8 @@ namespace Game.Tests.UI
                 Assert.That(Buttons(cards).Length, Is.EqualTo(12));
                 Assert.That(Get<Text>(binder, "playerHpText").text, Is.EqualTo("플레이어  HP 20 / 20"));
                 Assert.That(Get<Text>(binder, "enemyHpText").text, Is.EqualTo("적  HP 20 / 20"));
-                Assert.That(Get<TMP_Text>(binder, "contextText").text, Does.Not.Contain("이번 합 사용"));
-                Assert.That(Get<TMP_Text>(binder, "combatDetailsText").text, Does.Contain("이번 합 사용"));
+                Assert.That(Get<TMP_Text>(binder, "contextText").text, Does.Not.Contain("이번 대치 사용"));
+                Assert.That(Get<TMP_Text>(binder, "combatDetailsText").text, Does.Contain("이번 대치 사용"));
                 Click(Get<Button>(binder, "actMenuButton"));
                 Assert.That(Get<GameObject>(binder, "actorListRoot").activeSelf, Is.True);
                 Click(Get<Button>(binder, "skillMenuButton"));

@@ -2106,6 +2106,8 @@ namespace Game.Combat.Core
                 return;
 
             Phase previous = Phase;
+            if (next == Phase.Standoff && _session?.FlowMode == CombatFlowMode.StandoffClashChain)
+                _session.RestoreHandsForStandoff();
             // Capture before phase observers can publish or submit the decision.
             _allOutSelection = next == Phase.ChainDecision && _session?.ExchangeState?.IsAllOutCandidate == true
                 ? new CombatAllOutExecutionPolicy.Selection(_session) : null;

@@ -265,24 +265,27 @@ namespace Game.Tests.Integration
             }
             Assert.That(hand.NormalDiscard.Count, Is.EqualTo(2));
             var clashes = hand.Hand.Where(card => card.Kind == CombatCardKind.Clash).ToArray();
-            var enemyAttack = new CombatAttackDeclaration(enemy, ally, enemy.Skills[0]);
-            for (int i = 0; i < 2; i++)
+            Assert.That(session.TryGetHand(enemy, out var enemyHand), Is.True);
+            for (int i = 0; i < 1; i++)
             {
+                var enemyCard = enemyHand.Hand.First(card => card.Kind == CombatCardKind.Normal);
+                var enemyAttack = new CombatAttackDeclaration(enemy, ally, enemyCard.Skill, enemyCard.RuntimeId);
                 Assert.That(CombatExchangeCommitPolicy.TryCommit(session, enemyAttack,
                     new CombatResponseDeclaration(ally, clashes[i].Skill, clashes[i].RuntimeId), out var result), Is.True);
                 Assert.That(result.ResponseState, Is.EqualTo(CombatResponseState.CounterDeclared));
                 Assert.That(session.GetCombatState(ally).CurrentMp, Is.EqualTo(1 - i));
             }
-            Assert.That(hand.ClashDiscard.Count, Is.EqualTo(2));
-            Assert.That(hand.Hand.Single().RuntimeId, Is.EqualTo(clashes[2].RuntimeId));
-            Assert.That(session.GetCombatState(ally).CanSpendMp(1), Is.False);
-            Assert.That(CombatExchangeCommitPolicy.TryCommit(session, enemyAttack,
+            Assert.That(hand.ClashDiscard.Count, Is.EqualTo(1));
+            Assert.That(hand.Hand.Select(card => card.RuntimeId), Is.EquivalentTo(new[] { clashes[1].RuntimeId, clashes[2].RuntimeId }));
+            Assert.That(CombatExchangeCommitPolicy.TryCommit(session, new CombatAttackDeclaration(enemy, ally, enemy.Skills[0]),
                 new CombatResponseDeclaration(ally, clashes[2].Skill, clashes[2].RuntimeId), out var exhausted), Is.False);
-            Assert.That(exhausted.Failure, Is.EqualTo(CombatExchangeCommitFailure.InsufficientAttackMp), "Both actors retain their natural initial MP; no fixture MP grant.");
-            Assert.That(hand.Hand.Single().RuntimeId, Is.EqualTo(clashes[2].RuntimeId));
+            Assert.That(exhausted.Failure, Is.EqualTo(CombatExchangeCommitFailure.InvalidAttack), "The enemy has no unused attack card.");
+            Assert.That(hand.Hand.Count, Is.EqualTo(2));
             Assert.That(session.TryRecordCompletedAttackCycle(Side.Allies, 1, true), Is.True);
             Assert.That(session.TryRecordCompletedAttackCycle(Side.Enemies, 1, true), Is.True);
             Assert.That(session.TryBeginNextCardExchange(1), Is.True);
+            Assert.That(hand.Hand.Count, Is.EqualTo(2));
+            session.RestoreHandsForStandoff();
             AssertDeck(session, 2, 3);
             Assert.That(hand.Hand.Select(card => card.RuntimeId), Is.EquivalentTo(ids));
             Assert.That(hand.NormalDiscard, Is.Empty); Assert.That(hand.ClashDiscard, Is.Empty);

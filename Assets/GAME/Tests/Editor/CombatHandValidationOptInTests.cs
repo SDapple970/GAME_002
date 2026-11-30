@@ -170,11 +170,11 @@ namespace Game.Tests.Combat
 
             string status = BuildHandStatus(fixture.Session, fixture.Ally);
             StringAssert.Contains("미사용 일반 1 / 합 0", status);
-            StringAssert.Contains("이번 합 사용 0", status);
+            StringAssert.Contains("이번 대치 사용 0", status);
         }
 
         [Test]
-        public void HandStatus_TracksCommittedCardAndRestoresItsIdentityAtNextExchange()
+        public void HandStatus_TracksCommittedCardUntilNextStandoff()
         {
             Fixture fixture = CreateFixture();
             Assert.That(fixture.Session.TryEnableHandValidation(fixture.Ally, new[]
@@ -192,8 +192,11 @@ namespace Game.Tests.Combat
 
             Assert.That(fixture.Session.TryBeginNextCardExchange(1), Is.True);
             Assert.That(fixture.Session.CardExchangeIndex, Is.EqualTo(2));
+            Assert.That(hand.Hand, Is.Empty);
+            Assert.That(BuildHandStatus(fixture.Session, fixture.Ally), Does.Contain($"#{card.RuntimeId}"));
+            fixture.Session.RestoreHandsForStandoff();
             Assert.That(hand.Hand[0].RuntimeId, Is.EqualTo(card.RuntimeId));
-            Assert.That(BuildHandStatus(fixture.Session, fixture.Ally), Does.Contain("이번 합 사용 0"));
+            Assert.That(BuildHandStatus(fixture.Session, fixture.Ally), Does.Contain("이번 대치 사용 0"));
             Assert.That(BuildHandStatus(fixture.Session, fixture.Ally), Does.Not.Contain($"#{card.RuntimeId}"));
             Assert.That(fixture.Session.GetCombatState(fixture.Ally).CurrentMp, Is.EqualTo(mpAfterUse));
         }
